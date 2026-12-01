@@ -1,4 +1,27 @@
 document.addEventListener('DOMContentLoaded', () => {
+  const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+  const DEFAULT_AGY_MODEL = 'gemini-4-hydrogen-low';
+  const DEPRECATED_AGY_MODEL_PATTERNS = [
+    /^gemini-3\.8-flash/,
+    /^gemini-4-argon/,
+    /^gpt-oss-120b/
+  ];
+  const DEPRECATED_GEMINI_MODELS = new Set(['gemini-3.8-flash', 'gemini-2.5-flash']);
+
+  function normalizeAgyModel(model) {
+    if (!model || DEPRECATED_AGY_MODEL_PATTERNS.some(re => re.test(model))) {
+      return DEFAULT_AGY_MODEL;
+    }
+    return model;
+  }
+
+  function normalizeGeminiModel(model) {
+    if (!model || DEPRECATED_GEMINI_MODELS.has(model)) {
+      return DEFAULT_GEMINI_MODEL;
+    }
+    return model;
+  }
+
   // ── Tabs Logic ───────────────────────────────────────────────────────────────
   const tabBtns = document.querySelectorAll('.tab-btn');
   const tabContents = document.querySelectorAll('.tab-content');
@@ -49,28 +72,43 @@ document.addEventListener('DOMContentLoaded', () => {
   // ── Load saved settings on startup ─────────────────────────────────────────────
   async function loadSettings() {
     const { apiKey, modelName, cv, profile, cvPdfName, aiProvider, agyModel, localModelUrl, localModelFilename, typesafeApiKey } = await chrome.storage.local.get(['apiKey', 'modelName', 'cv', 'profile', 'cvPdfName', 'aiProvider', 'agyModel', 'localModelUrl', 'localModelFilename', 'typesafeApiKey']);
+    const migratedUpdates = {};
+
     if (aiProvider) {
       aiProviderSelect.value = aiProvider;
       aiProviderSelect.dispatchEvent(new Event('change'));
     }
     if (agyModel) {
-      if (![...agyModelSelect.options].some(opt => opt.value === agyModel)) {
+      const normalizedAgyModel = normalizeAgyModel(agyModel);
+      if (normalizedAgyModel !== agyModel) {
+        migratedUpdates.agyModel = normalizedAgyModel;
+      }
+      if (![...agyModelSelect.options].some(opt => opt.value === normalizedAgyModel)) {
         const opt = document.createElement('option');
-        opt.value = agyModel;
-        opt.textContent = agyModel;
+        opt.value = normalizedAgyModel;
+        opt.textContent = normalizedAgyModel;
         agyModelSelect.appendChild(opt);
       }
-      agyModelSelect.value = agyModel;
+      agyModelSelect.value = normalizedAgyModel;
     }
     if (localModelUrl) localModelUrlInput.value = localModelUrl;
     if (localModelFilename) localModelFilenameInput.value = localModelFilename;
     if (typesafeApiKey) typesafeApiKeyInput.value = typesafeApiKey;
     if (apiKey) apiKeyInput.value = apiKey;
-    if (modelName) modelNameInput.value = modelName;
+    if (modelName) {
+      const normalizedModelName = normalizeGeminiModel(modelName);
+      if (normalizedModelName !== modelName) {
+        migratedUpdates.modelName = normalizedModelName;
+      }
+      modelNameInput.value = normalizedModelName;
+    }
     if (profile) profileInput.value = profile;
     if (cv) cvInput.value = cv;
     if (cvPdfName) {
       document.getElementById('loaded-pdf-name').textContent = `Loaded: ${cvPdfName}`;
+    }
+    if (Object.keys(migratedUpdates).length > 0) {
+      chrome.storage.local.set(migratedUpdates);
     }
   }
   loadSettings();
@@ -133,12 +171,12 @@ document.addEventListener('DOMContentLoaded', () => {
   // Save Settings
   document.getElementById('save-settings-btn').addEventListener('click', () => {
     const aiProvider = aiProviderSelect.value;
-    const agyModel = agyModelSelect.value || 'gemini-3.8-flash-medium';
+    const agyModel = normalizeAgyModel(agyModelSelect.value);
     const localModelUrl = localModelUrlInput.value.trim();
     const localModelFilename = localModelFilenameInput.value.trim();
     const typesafeApiKey = typesafeApiKeyInput.value.trim();
     const apiKey = apiKeyInput.value.trim();
-    const modelName = modelNameInput.value.trim() || 'gemini-3.8-flash';
+    const modelName = modelNameInput.value.trim() || DEFAULT_GEMINI_MODEL;
     const profile = profileInput.value.trim();
     const cv = cvInput.value.trim();
 
@@ -187,7 +225,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   document.getElementById('test-agy-btn').addEventListener('click', async () => {
-    const agyModel = agyModelSelect.value || 'gemini-3.8-flash-medium';
+    const agyModel = normalizeAgyModel(agyModelSelect.value);
     const statusDiv = document.getElementById('test-agy-status');
     statusDiv.textContent = `⏳ Testing Agy CLI (${agyModel})...`;
     statusDiv.style.color = '#d97706';
@@ -295,7 +333,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // ── Structure raw CV text via Gemini or Agy CLI ──────────────────────────────
-  async function structureCvWithLLM(rawText, apiKey, modelName, aiProvider = 'gemini', agyModel = 'gemini-3.8-flash-medium') {
+  async function structureCvWithLLM(rawText, apiKey, modelName, aiProvider = 'gemini', agyModel = DEFAULT_AGY_MODEL) {
     const prompt = `You are a professional CV parser. The text below was extracted from a PDF resume and may contain formatting noise. 
 Parse it and return a clean, structured version using EXACTLY these section headers (include only sections that have content):
 
@@ -363,7 +401,7 @@ ${rawText}`;
       const res = await fetch('http://localhost:3000/structure-cv', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, agyModel })
+        body: JSON.stringify({ prompt, agyModel: normalizeAgyModel(agyModel) })
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -372,7 +410,7 @@ ${rawText}`;
       return data.text || rawText;
     }
 
-    const model = modelName || 'gemini-3.8-flash';
+    const model = normalizeGeminiModel(modelName);
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
     const body = {
@@ -941,7 +979,7 @@ ${rawText}`;
       return;
     }
 
-    const currentModel = modelName || 'gemini-3.8-flash';
+    const currentModel = normalizeGeminiModel(modelName);
 
     let tabUrl = null;
     try {
@@ -974,7 +1012,7 @@ ${rawText}`;
           cvPdfBase64: cvPdfBase64 || null,
           cvPdfName: cvPdfName || 'resume.pdf',
           provider: aiProvider || 'gemini',
-          agyModel: agyModel || 'gemini-3.8-flash-medium',
+          agyModel: normalizeAgyModel(agyModel),
           localModelPath: localModelFilename ? '../models/' + localModelFilename : null
         })
       });
@@ -1089,7 +1127,7 @@ ${rawText}`;
     
     if (document.getElementById('import-cb-model').checked) {
       if (pendingImportData.modelName !== undefined) {
-        toSave.modelName = pendingImportData.modelName;
+        toSave.modelName = normalizeGeminiModel(pendingImportData.modelName);
         modelNameInput.value = toSave.modelName;
       }
       if (pendingImportData.aiProvider !== undefined) {
@@ -1098,7 +1136,7 @@ ${rawText}`;
         aiProviderSelect.dispatchEvent(new Event('change'));
       }
       if (pendingImportData.agyModel !== undefined) {
-        toSave.agyModel = pendingImportData.agyModel;
+        toSave.agyModel = normalizeAgyModel(pendingImportData.agyModel);
         if (![...agyModelSelect.options].some(opt => opt.value === toSave.agyModel)) {
           const opt = document.createElement('option');
           opt.value = toSave.agyModel;

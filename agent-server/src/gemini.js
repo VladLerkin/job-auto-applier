@@ -1,12 +1,14 @@
 const { GoogleGenAI } = require('@google/genai');
 
+const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+
 /**
  * Send a prompt to Gemini and return the parsed JSON response.
  */
 async function askGemini(prompt, apiKey, modelName) {
     const ai = new GoogleGenAI({ apiKey });
     const response = await ai.models.generateContent({
-        model: modelName || 'gemini-2.5-flash',
+        model: modelName || DEFAULT_GEMINI_MODEL,
         contents: prompt,
         config: {
             responseMimeType: "application/json"
@@ -40,10 +42,10 @@ ${maxLength ? `- 1-2 paragraphs max, professional tone\n- VERY IMPORTANT: The ou
 - Output ONLY the cover letter text, no subject line, no extra commentary`;
 
     const response = await ai.models.generateContent({
-        model: modelName || 'gemini-3.8-flash',
+        model: modelName || DEFAULT_GEMINI_MODEL,
         contents: prompt
     });
     return response.text.trim();
 }
 
-module.exports = { askGemini, generateCoverLetterText };
+module.exports = { DEFAULT_GEMINI_MODEL, askGemini, generateCoverLetterText };

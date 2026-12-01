@@ -45,7 +45,7 @@ The extension has a **Settings** tab where you can configure the following param
 
 - **Gemini API Key:** Your access key for the Gemini API.
 - **TypeSafe API Key (Optional):** Your access key for TypeSafe AI (Jev) for instant checkboxes and dropdown selections.
-- **Model Name:** The AI model to use (default is `gemini-3.8-flash`).
+- **Model Name:** The AI model to use (default is `gemini-4-hydrogen`).
 - **Your Profile / Preferences:** Any additional information that is not in your resume but is frequently asked in application forms. For example: whether you need visa sponsorship, expected salary, race/ethnicity, veteran status, disability status, preferred work format (remote/hybrid/on-site), seniority level, etc.
 - **Your CV / Resume Text:** The text of your resume. You can paste it manually or upload it as a PDF — the text will be extracted automatically.
 

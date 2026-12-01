@@ -4,7 +4,22 @@ const path = require('path');
 const fs = require('fs');
 const { logToFile } = require('./logger');
 
-const DEFAULT_AGY_MODEL = 'gemini-3.8-flash-medium';
+const DEFAULT_AGY_MODEL = 'gemini-4-hydrogen-low';
+
+const DEPRECATED_AGY_MODEL_PATTERNS = [
+    /^gemini-3\.8-flash/,
+    /^gemini-4-argon/,
+    /^gpt-oss-120b/
+];
+
+function resolveAgyModel(modelName) {
+    if (!modelName) return DEFAULT_AGY_MODEL;
+    if (DEPRECATED_AGY_MODEL_PATTERNS.some(re => re.test(modelName))) {
+        console.warn(`[Agy CLI] Model "${modelName}" is retired; falling back to "${DEFAULT_AGY_MODEL}".`);
+        return DEFAULT_AGY_MODEL;
+    }
+    return modelName;
+}
 
 /**
  * Resolve the `agy` executable path and an enhanced PATH environment variable.
@@ -48,7 +63,7 @@ function resolveAgyEnv() {
 function runAgyPrompt(prompt, modelName, timeoutMs = 180000) {
     return new Promise((resolve, reject) => {
         const { agyBin, env } = resolveAgyEnv();
-        const model = modelName || DEFAULT_AGY_MODEL;
+        const model = resolveAgyModel(modelName);
 
         const args = ['--disable-slash-commands'];
         if (model) {

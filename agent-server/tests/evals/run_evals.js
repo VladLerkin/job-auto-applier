@@ -27,7 +27,7 @@ async function runEvals() {
 
         try {
             console.log(`Calling Gemini...`);
-            const result = await askGemini(prompt, apiKey, 'gemini-2.5-flash');
+            const result = await askGemini(prompt, apiKey, 'gemini-4-hydrogen');
             
             let passed = true;
             console.log(`Expected Actions:`, scenario.expectedActions);

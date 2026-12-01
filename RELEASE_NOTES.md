@@ -1,5 +1,13 @@
 # Release Notes
 
+## v1.3.23
+**Release Date:** December 1, 2026
+
+### AI Models & Migration
+- **Migrated to Gemini 4 Hydrogen:** Replaced retired `gemini-3.8-flash` and `gemini-2.5-flash` defaults with `gemini-4-hydrogen-low` for Antigravity CLI (`agy`) and `gemini-4-hydrogen` for Google Gemini Cloud API across the agent server, Chrome extension, tests, and documentation.
+- **Updated Antigravity CLI Model List:** Replaced removed model options (`gemini-3.8-flash-*`, `gemini-4-argon-*`, `gpt-oss-120b-medium`) in the extension Settings dropdown with active Gemini 4 (`Hydrogen`, `Neon`, `Carbon`) and Claude 5.5 models.
+- **Automatic Settings Migration:** Added automatic fallback and migration for retired model IDs saved in `chrome.storage.local`, imported from JSON backups, or received by `agent-server`, ensuring smooth upgrades without breaking existing setups.
+
 ## v1.3.22
 **Release Date:** November 20, 2026
 
