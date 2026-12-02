@@ -12,7 +12,7 @@ const extractDOM = (frameId) => {
         // Clear old IDs inside this root (main document or shadow root)
         root.querySelectorAll('[data-arf-id]').forEach(el => el.removeAttribute('data-arf-id'));
         
-        const els = root.querySelectorAll('input, select, textarea, button, a, [role="button"], [role="combobox"], [role="listbox"], [role="option"], [role="radio"], [role="checkbox"], li, [tabindex="0"], spl-button, oc-button, [aria-label], .select-selected');
+        const els = root.querySelectorAll('input, select, textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"], button, a, [role="button"], [role="combobox"], [role="listbox"], [role="option"], [role="radio"], [role="checkbox"], li, [tabindex="0"], spl-button, oc-button, [aria-label], .select-selected');
         els.forEach(el => allElements.push(el));
         
         const allNodes = root.querySelectorAll('*');
@@ -49,6 +49,9 @@ const extractDOM = (frameId) => {
         const uniqueId = `agent-${idPrefix}${idCounter++}`;
         el.setAttribute('data-arf-id', uniqueId);
         
+        const isContentEditable = Boolean(el.isContentEditable) && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA';
+        const isTextEntry = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || isContentEditable || el.getAttribute('role') === 'textbox';
+
         let labelText = '';
         if (el.id) {
             try {
@@ -56,6 +59,18 @@ const extractDOM = (frameId) => {
                 const label = el.getRootNode().querySelector(`label[for="${safeId}"]`);
                 if (label) labelText = label.innerText;
             } catch(e) {}
+        }
+        if (!labelText) {
+            const labelledBy = el.getAttribute('aria-labelledby');
+            if (labelledBy) {
+                try {
+                    const texts = labelledBy.split(/\s+/).map(id => {
+                        const ref = el.getRootNode().getElementById ? el.getRootNode().getElementById(id) : el.getRootNode().querySelector(`[id="${id.replace(/"/g, '\\"')}"]`);
+                        return ref ? (ref.innerText || ref.textContent || '').trim() : '';
+                    }).filter(Boolean);
+                    if (texts.length > 0) labelText = texts.join(' ');
+                } catch(e) {}
+            }
         }
         if (!labelText) {
             const parentLabel = el.closest('label');
@@ -73,14 +88,40 @@ const extractDOM = (frameId) => {
             }
         }
         if (!labelText) labelText = el.getAttribute('aria-label') || '';
+
+        // Look for an ancestor form-field container with a <label> (e.g. ClickUp Quill rich-text editors)
+        if (!labelText && isTextEntry) {
+            let node = el.parentElement;
+            for (let i = 0; i < 10 && node; i++) {
+                if (node.tagName === 'FORM' || node.tagName === 'BODY') break;
+                const visibleEditables = Array.from(node.querySelectorAll('input:not([type="hidden"]):not([type="file"]), textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]')).filter(e => {
+                    const r = e.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                });
+                if (visibleEditables.length > 1) break;
+                const label = node.querySelector('label');
+                if (label) {
+                    const txt = (label.innerText || label.textContent || '').trim();
+                    if (txt) {
+                        labelText = txt;
+                        break;
+                    }
+                }
+                node = node.parentElement;
+            }
+        }
         
-        // Fallback for unlabeled textareas or inputs: look at preceding nodes
-        if (!labelText && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')) {
+        // Fallback for unlabeled textareas, inputs, or contenteditable editors: look at preceding nodes
+        if (!labelText && isTextEntry) {
             let currentNode = el;
             let found = false;
             for (let i = 0; i < 10 && currentNode && !found; i++) {
                 let prev = currentNode.previousSibling;
                 while (prev && !found) {
+                    if (prev.nodeType === 1 && (prev.hidden || prev.getAttribute('aria-hidden') === 'true')) {
+                        prev = prev.previousSibling;
+                        continue;
+                    }
                     let txt = (prev.innerText || prev.textContent || '').replace(/SVGs not supported by this browser\./g, '').trim();
                     if (txt && txt.length > 2 && txt.length < 250) {
                         const lines = txt.split('\n').map(l => l.trim()).filter(l => l);
@@ -107,8 +148,9 @@ const extractDOM = (frameId) => {
         let textContent = el.innerText || el.textContent || '';
         if (textContent) textContent = textContent.trim().substring(0, 100); // limit length
         
-        // Capture role and aria-expanded to help identify combobox/dropdown fields
+        // Capture role and aria-expanded to help identify combobox/dropdown/textbox fields
         let role = el.getAttribute('role') || '';
+        if (!role && isContentEditable) role = 'textbox';
         const ariaExpanded = el.getAttribute('aria-expanded') || '';
 
         // React-select support (Greenhouse and others)
@@ -227,14 +269,24 @@ const extractDOM = (frameId) => {
         let maxLength = el.getAttribute('maxlength');
         if (maxLength) maxLength = parseInt(maxLength, 10);
 
+        const placeholder = el.placeholder || el.getAttribute('data-placeholder') || el.getAttribute('aria-placeholder') || '';
+        let fieldValue = '';
+        if (el.type === 'radio' || el.type === 'checkbox') {
+            fieldValue = '';
+        } else if (isContentEditable) {
+            fieldValue = (el.innerText || el.textContent || '').trim();
+        } else {
+            fieldValue = el.value || '';
+        }
+
         fields.push({
             id: uniqueId,
             tag: el.tagName.toLowerCase(),
             type: el.type || '',
             name: el.name || '',
-            placeholder: el.placeholder || '',
+            placeholder: placeholder,
             label: labelText.trim().replace(/\n/g, ' '),
-            value: el.type === 'radio' || el.type === 'checkbox' ? '' : (el.value || ''),
+            value: fieldValue,
             checked: isChecked,
             text: textContent,
             context: contextText,

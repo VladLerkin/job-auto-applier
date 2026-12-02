@@ -1,5 +1,13 @@
 # Release Notes
 
+## v1.3.24
+**Release Date:** December 2, 2026
+
+### Bug Fixes & Improvements
+- **Rich-Text (`contenteditable`) Field Support (ClickUp & Quill):** Updated `dom-extractor.js` to extract `[contenteditable="true"]`, `[contenteditable=""]`, and `[role="textbox"]` elements with `role: "textbox"`, `data-placeholder` / `aria-placeholder`, current text value (`innerText.trim()`), `aria-labelledby`, and ancestor `<label>` resolution (ignoring hidden toolbar inputs).
+- **Direct Filling for `contenteditable` Editors:** Updated `form-filler.js` so `fill` actions on `contenteditable` `<div>` elements click and fill directly instead of being converted to `selectOption`, and included `role="textbox"` and `type="url"` in `textFields`.
+- **Unit Test Coverage:** Added `agent-server/tests/unit/clickup-contenteditable.test.js` covering ClickUp Quill rich-text extraction, filling, and `aria-labelledby` editors.
+
 ## v1.3.23
 **Release Date:** December 1, 2026
 

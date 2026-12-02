@@ -29,11 +29,14 @@ async function executeAction(page, action) {
     }
 
     if (action.action === 'fill') {
-        const tagName = await targetLocator.evaluate(el => el.tagName).catch(() => '');
-        const inputType = await targetLocator.evaluate(el => el.type || '').catch(() => '');
+        const { tagName, inputType, isContentEditable } = await targetLocator.evaluate(el => ({
+            tagName: el.tagName,
+            inputType: el.type || '',
+            isContentEditable: Boolean(el.isContentEditable)
+        })).catch(() => ({ tagName: '', inputType: '', isContentEditable: false }));
         
-        // If Gemini tried to fill a button, link, or div (custom comboboxes), convert it to selectOption
-        if (tagName !== 'INPUT' && tagName !== 'TEXTAREA') {
+        // If Gemini tried to fill a button, link, or non-editable div (custom comboboxes), convert it to selectOption
+        if (tagName !== 'INPUT' && tagName !== 'TEXTAREA' && !isContentEditable) {
             console.log(`[Warning] Gemini tried to 'fill' a ${tagName} (${action.id}). Converting to selectOption...`);
             action.action = 'selectOption';
             action.select = action.value;
@@ -42,7 +45,10 @@ async function executeAction(page, action) {
         }
         
         try {
-            if (action.value.length > 50 || ['date', 'month', 'time'].includes(inputType)) {
+            if (isContentEditable) {
+                await targetLocator.click({ timeout: 1000 });
+                await targetLocator.fill(action.value, { timeout: 2000 });
+            } else if (action.value.length > 50 || ['date', 'month', 'time'].includes(inputType)) {
                 await targetLocator.fill(action.value, { timeout: 1000 });
             } else {
                 await targetLocator.fill('', { timeout: 1000 }); // Clear first
@@ -441,8 +447,8 @@ async function fillForm(page, { cvText, apiKey, typesafeApiKey, modelName, profi
                 (el.tag === 'select' && el.options && el.options.length > 0)
             );
             const textFields = domState.filter(el => 
-                (el.tag === 'input' && ['text', 'email', 'tel', 'password', 'number'].includes(el.type)) || 
-                el.tag === 'textarea' || el.role === 'combobox' || 
+                (el.tag === 'input' && ['text', 'email', 'tel', 'password', 'number', 'url'].includes(el.type)) || 
+                el.tag === 'textarea' || el.role === 'combobox' || el.role === 'textbox' ||
                 el.tag === 'button' // buttons like 'save', 'next'
             );
             
