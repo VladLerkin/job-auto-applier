@@ -66,4 +66,56 @@ describe('File handlers (Shadow DOM)', () => {
         const falsePositiveInput = await findLabelledFileInput(page, ['letter']);
         assert.equal(falsePositiveInput, null, 'Should not match CSS class names or distant text');
     });
+
+    it('finds Dice-style direct-child form file inputs via aria-describedby and previousElementSibling', async () => {
+        const dicePage = await browser.newPage();
+        try {
+            await dicePage.setContent(`
+                <!DOCTYPE html>
+                <html>
+                <body>
+                    <form>
+                        <div>
+                            <h3>Resume *</h3>
+                            <button type="button">Upload your resume</button>
+                            <p id="resume-description">File types supported .pdf, .doc, .docx</p>
+                        </div>
+                        <input type="file" class="sr-only" aria-describedby="resume-description" data-which="resume">
+
+                        <div>
+                            <h3>Cover letter</h3>
+                            <span>Optional</span>
+                            <button type="button">Upload your cover letter</button>
+                            <p id="cover letter-description">File types supported .pdf, .doc, .docx</p>
+                        </div>
+                        <input type="file" class="sr-only" aria-describedby="cover letter-description" data-which="cover">
+                    </form>
+                </body>
+                </html>
+            `);
+
+            const resumeInput = await findLabelledFileInput(dicePage, ['resume', 'cv']);
+            assert.notEqual(resumeInput, null, 'Should find Dice resume file input');
+            assert.equal(await resumeInput.locator.getAttribute('data-which'), 'resume');
+
+            const coverInput = await findLabelledFileInput(dicePage, ['cover letter', 'cover_letter', 'coverletter']);
+            assert.notEqual(coverInput, null, 'Should find Dice cover letter file input');
+            assert.equal(await coverInput.locator.getAttribute('data-which'), 'cover');
+
+            // Also verify previousElementSibling matching when aria-describedby is absent
+            await dicePage.evaluate(() => {
+                document.querySelectorAll('input[type="file"]').forEach((el) => el.removeAttribute('aria-describedby'));
+            });
+
+            const resumeBySibling = await findLabelledFileInput(dicePage, ['resume', 'cv']);
+            assert.notEqual(resumeBySibling, null, 'Should find resume file input via previousElementSibling');
+            assert.equal(await resumeBySibling.locator.getAttribute('data-which'), 'resume');
+
+            const coverBySibling = await findLabelledFileInput(dicePage, ['cover letter', 'cover_letter', 'coverletter']);
+            assert.notEqual(coverBySibling, null, 'Should find cover letter file input via previousElementSibling');
+            assert.equal(await coverBySibling.locator.getAttribute('data-which'), 'cover');
+        } finally {
+            await dicePage.close();
+        }
+    });
 });

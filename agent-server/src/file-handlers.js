@@ -15,7 +15,7 @@ async function findLabelledFileInput(page, keywords) {
     for (const frame of page.frames()) {
         // Strategy 1: CSS attribute-based matching (fast path)
         for (const kw of keywords) {
-            for (const attr of ['name', 'id', 'aria-label', 'data-label', 'data-testid']) {
+            for (const attr of ['name', 'id', 'aria-label', 'aria-describedby', 'aria-labelledby', 'data-label', 'data-testid']) {
                 const sel = `input[type="file"][${attr}*="${kw}" i]`;
                 const el = frame.locator(sel).first();
                 if (await el.count().catch(() => 0) > 0) return { frame, locator: el };
@@ -47,13 +47,32 @@ async function findLabelledFileInput(page, keywords) {
                     if (kws.some(kw => text.includes(kw.toLowerCase()))) return true;
                 }
 
+                // 2b. Check aria-labelledby / aria-describedby referenced elements
+                for (const refAttr of ['aria-labelledby', 'aria-describedby']) {
+                    const refIds = el.getAttribute(refAttr);
+                    if (refIds) {
+                        const root = el.getRootNode ? el.getRootNode() : document;
+                        const refEl = root.getElementById ? root.getElementById(refIds) : null;
+                        if (refEl) {
+                            const text = (refEl.innerText || refEl.textContent || '').toLowerCase();
+                            if (kws.some(kw => text.includes(kw.toLowerCase()))) return true;
+                        }
+                    }
+                }
+
+                // 2c. Check immediate previousElementSibling (e.g. Dice wizard where <input type="file"> is a direct child of <form> right after its section <div>)
+                if (el.previousElementSibling && !['STYLE', 'SCRIPT'].includes(el.previousElementSibling.tagName) && !(el.previousElementSibling.querySelector && el.previousElementSibling.querySelector('input[type="file"]'))) {
+                    const prevText = (el.previousElementSibling.innerText || '').toLowerCase().trim();
+                    if (prevText.length > 0 && prevText.length < 250 && kws.some(kw => prevText.includes(kw.toLowerCase()))) return true;
+                }
+
                 // 3. Walk up the DOM to find sibling text, but STOP if ancestor contains multiple file inputs
                 let node = el.parentElement || (el.getRootNode && el.getRootNode().host) || null;
                 for (let depth = 0; depth < 8 && node; depth++) {
                     if (node.tagName === 'FORM' || node.tagName === 'BODY') break;
                     if (node.querySelectorAll && node.querySelectorAll('input[type="file"]').length > 1) break;
 
-                    const labelEls = node.querySelectorAll ? node.querySelectorAll('label, span, div, h3, h4') : [];
+                    const labelEls = node.querySelectorAll ? node.querySelectorAll('label, span, div, button, p, h1, h2, h3, h4') : [];
                     for (const label of labelEls) {
                         const text = (label.innerText || '').toLowerCase().trim();
                         if (text.length > 0 && text.length < 150 && kws.some(kw => text.includes(kw.toLowerCase()))) return true;

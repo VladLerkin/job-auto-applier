@@ -1,5 +1,12 @@
 # Release Notes
 
+## v1.3.25
+**Release Date:** December 6, 2026
+
+### Bug Fixes & Improvements
+- **Dice Wizard File Upload Detection (`resume` & `cover letter`):** Updated `findLabelledFileInput` in `file-handlers.js` to match `aria-describedby` and `aria-labelledby` attributes/referenced elements, inspect `el.previousElementSibling` before walking up to `<form>` (fixing direct-child `<input type="file">` elements used by Dice), and include `button, p, h1, h2` in ancestor label lookups.
+- **Unit Test Coverage:** Added unit tests in `agent-server/tests/unit/file-handlers.test.js` for Dice-style direct-child form file inputs via both `aria-describedby` and `previousElementSibling`.
+
 ## v1.3.24
 **Release Date:** December 2, 2026
 
