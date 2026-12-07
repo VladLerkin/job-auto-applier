@@ -9,6 +9,7 @@ const { logToFile } = require('./logger');
 const { connectToBrowser, startDedicatedBrowser } = require('./browser');
 const { handleAutofillFromResume, handleResumeUpload, handleCoverLetter } = require('./file-handlers');
 const { fillForm } = require('./form-filler');
+const { detectEmailApplication, generateEmailDraft, openGmailDraft } = require('./email-handler');
 
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
@@ -59,6 +60,36 @@ app.get('/cover-letter', (req, res) => {
     }
 });
 
+// ── Shared helpers for /fill and /draft-email ───────────────────────────────
+function resolveTargetPage(browser, tabUrl) {
+    const contexts = browser.contexts();
+    const pages = contexts[0].pages();
+
+    let page;
+    if (tabUrl) {
+        const baseTabUrl = tabUrl.split('?')[0].split('#')[0];
+        page = pages.find(p => {
+            const pUrl = p.url().split('?')[0].split('#')[0];
+            return pUrl === baseTabUrl || p.url() === tabUrl;
+        });
+    }
+
+    if (!page) {
+        page = pages.find(p => p.url().includes('jobs.') || p.url().includes('smartrecruiters.com') || p.url().includes('linkedin.com/jobs') || p.url().includes('icims.com/jobs') || p.url().includes('greenhouse.io') || p.url().includes('lever.co') || p.url().includes('workday.com'));
+    }
+
+    if (!page) page = pages[0];
+    return page;
+}
+
+function saveTempPdf(cvPdfBase64, cvPdfName) {
+    if (!cvPdfBase64) return null;
+    const tempPdfPath = path.join(os.tmpdir(), cvPdfName || 'resume.pdf');
+    fs.writeFileSync(tempPdfPath, Buffer.from(cvPdfBase64, 'base64'));
+    logToFile(`PDF saved to temp: ${tempPdfPath}`);
+    return tempPdfPath;
+}
+
 // ── Main /fill endpoint ─────────────────────────────────────────────────────
 app.post('/fill', async (req, res) => {
     if (isFilling) {
@@ -91,12 +122,7 @@ app.post('/fill', async (req, res) => {
     }
 
     // Save PDF to a temp file if provided
-    let tempPdfPath = null;
-    if (cvPdfBase64) {
-        tempPdfPath = path.join(os.tmpdir(), cvPdfName || 'resume.pdf');
-        fs.writeFileSync(tempPdfPath, Buffer.from(cvPdfBase64, 'base64'));
-        logToFile(`PDF saved to temp: ${tempPdfPath}`);
-    }
+    const tempPdfPath = saveTempPdf(cvPdfBase64, cvPdfName);
 
     let browser;
     let coverLetterTempPdf = null;
@@ -109,26 +135,41 @@ app.post('/fill', async (req, res) => {
             return res.status(500).json({ error: 'Could not connect to Chrome. Is it running with --remote-debugging-port=9222?' });
         }
 
-        const contexts = browser.contexts();
-        const pages = contexts[0].pages();
-        
-        // Find the right page to work on
-        let page;
-        if (tabUrl) {
-            const baseTabUrl = tabUrl.split('?')[0].split('#')[0];
-            page = pages.find(p => {
-                const pUrl = p.url().split('?')[0].split('#')[0];
-                return pUrl === baseTabUrl || p.url() === tabUrl;
+        const page = resolveTargetPage(browser, tabUrl);
+        console.log(`Working on tab: ${page.url()}`);
+
+        // ── Check if this is an email-only job application page ─────────────
+        const emailCheck = await detectEmailApplication(page);
+        if (emailCheck.isEmailOnlyApplication) {
+            logToFile(`📧 Email-only job application detected (recipient: ${emailCheck.primaryEmail}). Drafting Gmail message...`);
+            const draft = await generateEmailDraft({
+                cvText,
+                profileText,
+                jobText: emailCheck.jobText,
+                pageTitle: emailCheck.pageTitle,
+                pageUrl: emailCheck.pageUrl,
+                recipientEmail: emailCheck.primaryEmail,
+                mailtoSubject: emailCheck.mailtoSubject,
+                provider,
+                apiKey,
+                modelName,
+                agyModel,
+                localModelPath
+            });
+            const gmailResult = await openGmailDraft(page.context(), {
+                to: draft.to,
+                subject: draft.subject,
+                body: draft.body,
+                attachmentPath: tempPdfPath
+            });
+            return res.json({
+                success: true,
+                mode: 'email',
+                readyForReview: true,
+                message: `Email draft created in Gmail for ${gmailResult.to || 'recipient'}${gmailResult.attached ? ` with ${gmailResult.attachmentName} attached` : ''}.`,
+                emailDraft: gmailResult
             });
         }
-        
-        if (!page) {
-            page = pages.find(p => p.url().includes('jobs.') || p.url().includes('smartrecruiters.com') || p.url().includes('linkedin.com/jobs') || p.url().includes('icims.com/jobs') || p.url().includes('greenhouse.io') || p.url().includes('lever.co') || p.url().includes('workday.com'));
-        }
-        
-        if (!page) page = pages[0];
-        
-        console.log(`Working on tab: ${page.url()}`);
 
         // ── STEP 0: Autofill from resume (Ashby and similar) ────────────────
         if (tempPdfPath) {
@@ -187,6 +228,93 @@ app.post('/fill', async (req, res) => {
         // We DO NOT delete tempPdfPath or coverLetterTempPdf here.
         // The user's browser needs to access these files from disk when they manually click "Submit".
         // Deleting them prematurely causes the browser upload to fail with ERR_FILE_NOT_FOUND.
+        isFilling = false;
+    }
+});
+
+// ── Dedicated /draft-email endpoint ─────────────────────────────────────────
+app.post('/draft-email', async (req, res) => {
+    if (isFilling) {
+        return res.status(400).json({ error: 'Agent is already busy with another task.' });
+    }
+
+    isCancelled = false;
+    isFilling = true;
+    currentStep = 0;
+    resetInactivityTimer();
+
+    let { cvText, apiKey, modelName, profileText, tabUrl, cvPdfBase64, cvPdfName, provider, localModelPath, agyModel } = req.body;
+    provider = provider || 'gemini';
+
+    if (!cvText) {
+        isFilling = false;
+        return res.status(400).json({ error: 'Missing cvText' });
+    }
+    if (provider === 'gemini' && !apiKey) {
+        isFilling = false;
+        return res.status(400).json({ error: 'Missing apiKey' });
+    }
+    if (provider === 'local' && !localModelPath) {
+        isFilling = false;
+        return res.status(400).json({ error: 'Missing localModelPath' });
+    }
+
+    if (provider === 'local' && localModelPath && !path.isAbsolute(localModelPath)) {
+        localModelPath = path.resolve(__dirname, '..', 'models', path.basename(localModelPath));
+    }
+
+    const tempPdfPath = saveTempPdf(cvPdfBase64, cvPdfName);
+    let browser;
+
+    try {
+        try {
+            browser = await connectToBrowser();
+        } catch (e) {
+            return res.status(500).json({ error: 'Could not connect to Chrome. Is it running with --remote-debugging-port=9222?' });
+        }
+
+        const page = resolveTargetPage(browser, tabUrl);
+        logToFile(`📧 Manual /draft-email requested for tab: ${page.url()}`);
+
+        const emailCheck = await detectEmailApplication(page);
+        const draft = await generateEmailDraft({
+            cvText,
+            profileText,
+            jobText: emailCheck.jobText,
+            pageTitle: emailCheck.pageTitle,
+            pageUrl: emailCheck.pageUrl,
+            recipientEmail: emailCheck.primaryEmail,
+            mailtoSubject: emailCheck.mailtoSubject,
+            provider,
+            apiKey,
+            modelName,
+            agyModel,
+            localModelPath
+        });
+
+        const gmailResult = await openGmailDraft(page.context(), {
+            to: draft.to,
+            subject: draft.subject,
+            body: draft.body,
+            attachmentPath: tempPdfPath
+        });
+
+        res.json({
+            success: true,
+            mode: 'email',
+            readyForReview: true,
+            message: `Email draft created in Gmail for ${gmailResult.to || 'recipient'}${gmailResult.attached ? ` with ${gmailResult.attachmentName} attached` : ''}.`,
+            emailDraft: gmailResult
+        });
+    } catch (error) {
+        console.error('Draft Email Error:', error);
+        if (!res.headersSent) {
+            res.status(500).json({ error: error.message });
+        }
+    } finally {
+        if (browser) {
+            try { await browser.disconnect(); } catch (e) { /* ignore */ }
+        }
         isFilling = false;
     }
 });

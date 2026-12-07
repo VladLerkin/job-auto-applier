@@ -121,6 +121,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (data.isFilling) {
         document.getElementById('loading').classList.remove('hidden');
         document.getElementById('generate-btn').classList.add('hidden');
+        const draftBtn = document.getElementById('draft-email-btn');
+        if (draftBtn) draftBtn.classList.add('hidden');
         document.getElementById('stop-btn').classList.remove('hidden');
         document.getElementById('result-container').classList.add('hidden');
         document.getElementById('error-msg').classList.add('hidden');
@@ -155,6 +157,8 @@ document.addEventListener('DOMContentLoaded', () => {
           pollInterval = null;
           document.getElementById('loading').classList.add('hidden');
           document.getElementById('generate-btn').classList.remove('hidden');
+          const draftBtn = document.getElementById('draft-email-btn');
+          if (draftBtn) draftBtn.classList.remove('hidden');
           document.getElementById('stop-btn').classList.add('hidden');
           // Update the text only if we haven't received a response from the main fetch yet
           // But main fetch will overwrite if needed.
@@ -622,6 +626,7 @@ ${rawText}`;
 
   // Generate logic
   const generateBtn = document.getElementById('generate-btn');
+  const draftEmailBtn = document.getElementById('draft-email-btn');
   const stopBtn = document.getElementById('stop-btn');
   const banBoardBtn = document.getElementById('ban-board-btn');
   const unbanBoardBtn = document.getElementById('unban-board-btn');
@@ -992,6 +997,7 @@ ${rawText}`;
     loadingDiv.classList.remove('hidden');
     document.getElementById('loading-text').textContent = "Agent is filling the form... (Starting)";
     generateBtn.classList.add('hidden');
+    if (draftEmailBtn) draftEmailBtn.classList.add('hidden');
     stopBtn.classList.remove('hidden');
 
     pollFillStatus();
@@ -1021,10 +1027,15 @@ ${rawText}`;
       
       loadingDiv.classList.add('hidden');
       generateBtn.classList.remove('hidden');
+      if (draftEmailBtn) draftEmailBtn.classList.remove('hidden');
       stopBtn.classList.add('hidden');
 
       if (response.ok && data.success) {
-        resultText.textContent = "✅ Form filled successfully! Check the browser tab.";
+        if (data.mode === 'email' && data.message) {
+          resultText.textContent = "✉️ " + data.message;
+        } else {
+          resultText.textContent = "✅ Form filled successfully! Check the browser tab.";
+        }
         resultContainer.classList.remove('hidden');
       } else {
         errorMsg.textContent = "Agent Error: " + (data.error || "Unknown error");
@@ -1033,11 +1044,87 @@ ${rawText}`;
     } catch (err) {
       loadingDiv.classList.add('hidden');
       generateBtn.classList.remove('hidden');
+      if (draftEmailBtn) draftEmailBtn.classList.remove('hidden');
       stopBtn.classList.add('hidden');
       errorMsg.textContent = "Failed to reach Agent Server. Is it running on http://localhost:3000? Error: " + err.message;
       errorMsg.classList.remove('hidden');
     }
   });
+
+  if (draftEmailBtn) {
+    draftEmailBtn.addEventListener('click', async () => {
+      resultContainer.classList.add('hidden');
+      errorMsg.classList.add('hidden');
+
+      const { apiKey, modelName, cv, profile, cvPdfBase64, cvPdfName, aiProvider, agyModel, localModelFilename } = await chrome.storage.local.get(['apiKey', 'modelName', 'cv', 'profile', 'cvPdfBase64', 'cvPdfName', 'aiProvider', 'agyModel', 'localModelFilename']);
+      if (!cv) {
+        errorMsg.textContent = "Please paste your CV text in the Settings tab.";
+        errorMsg.classList.remove('hidden');
+        return;
+      }
+      if (aiProvider !== 'local' && aiProvider !== 'agy' && !apiKey) {
+        errorMsg.textContent = "Please set your Gemini API Key in the Settings tab (or select Antigravity CLI / Local Model).";
+        errorMsg.classList.remove('hidden');
+        return;
+      }
+
+      const currentModel = normalizeGeminiModel(modelName);
+      let tabUrl = null;
+      try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tab) tabUrl = tab.url;
+      } catch (e) {
+        console.warn("Could not get active tab URL:", e);
+      }
+
+      loadingDiv.classList.remove('hidden');
+      document.getElementById('loading-text').textContent = "Drafting email brief and opening Gmail...";
+      generateBtn.classList.add('hidden');
+      draftEmailBtn.classList.add('hidden');
+      stopBtn.classList.remove('hidden');
+
+      try {
+        const response = await fetch('http://localhost:3000/draft-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            cvText: cv,
+            apiKey,
+            modelName: currentModel,
+            profileText: profile,
+            tabUrl,
+            cvPdfBase64: cvPdfBase64 || null,
+            cvPdfName: cvPdfName || 'resume.pdf',
+            provider: aiProvider || 'gemini',
+            agyModel: normalizeAgyModel(agyModel),
+            localModelPath: localModelFilename ? '../models/' + localModelFilename : null
+          })
+        });
+
+        const data = await response.json();
+
+        loadingDiv.classList.add('hidden');
+        generateBtn.classList.remove('hidden');
+        draftEmailBtn.classList.remove('hidden');
+        stopBtn.classList.add('hidden');
+
+        if (response.ok && data.success) {
+          resultText.textContent = "✉️ " + (data.message || "Email draft created in Gmail! Check the new tab.");
+          resultContainer.classList.remove('hidden');
+        } else {
+          errorMsg.textContent = "Email Draft Error: " + (data.error || "Unknown error");
+          errorMsg.classList.remove('hidden');
+        }
+      } catch (err) {
+        loadingDiv.classList.add('hidden');
+        generateBtn.classList.remove('hidden');
+        draftEmailBtn.classList.remove('hidden');
+        stopBtn.classList.add('hidden');
+        errorMsg.textContent = "Failed to reach Agent Server. Is it running on http://localhost:3000? Error: " + err.message;
+        errorMsg.classList.remove('hidden');
+      }
+    });
+  }
 
   stopBtn.addEventListener('click', async () => {
     try {
@@ -1045,6 +1132,7 @@ ${rawText}`;
       stopBtn.classList.add('hidden');
       loadingDiv.classList.add('hidden');
       generateBtn.classList.remove('hidden');
+      if (draftEmailBtn) draftEmailBtn.classList.remove('hidden');
       resultText.textContent = "🛑 Agent stopped by user.";
       resultContainer.classList.remove('hidden');
     } catch(e) {

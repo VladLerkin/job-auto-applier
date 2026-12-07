@@ -1,5 +1,13 @@
 # Release Notes
 
+## v1.3.26
+**Release Date:** December 7, 2026
+
+### New Features
+- **Email Application Automation (Gmail Draft + PDF Resume):** Added `agent-server/src/email-handler.js` to detect "Apply by email" job pages (with `mailto:` links or application emails and no web form), generate a tailored subject line and concise brief introduction with the job posting URL included, and open a ready-to-review draft directly in the user's logged-in Gmail with their PDF resume attached.
+- **Auto-Detection & Manual Trigger:** `POST /fill` now automatically switches to Gmail draft mode on email-only job pages, and a new `POST /draft-email` endpoint + **✉️ Draft Email in Gmail** button in the extension popup allow drafting an application email from any job page on demand.
+- **Unit Test Coverage:** Added `agent-server/tests/unit/email-handler.test.js` covering `mailto:` parsing, recipient email ranking, job URL preservation, prompt generation, and Playwright page detection.
+
 ## v1.3.25
 **Release Date:** December 6, 2026
 
