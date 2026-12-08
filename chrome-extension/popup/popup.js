@@ -655,8 +655,7 @@ ${rawText}`;
   const SEARCH_AGGREGATOR_DOMAINS = [
     'linkedin.com',
     'hirify.me',
-    'indeed.com',
-    'glassdoor.com'
+    'upwork.com'
   ];
 
   function isProtectedDomain(host) {
@@ -664,7 +663,7 @@ ${rawText}`;
     const h = host.toLowerCase();
     if (CAPTCHA_AND_UTILITY_DOMAINS.some(c => h === c || h.endsWith('.' + c))) return true;
     if (SEARCH_AGGREGATOR_DOMAINS.some(s => h === s || h.endsWith('.' + s))) return true;
-    if (/(^|\.)(linkedin|hirify|indeed|glassdoor)\.[a-z.]+$/.test(h)) return true;
+    if (/(^|\.)(linkedin|hirify|upwork)\.[a-z.]+$/.test(h)) return true;
     return false;
   }
   const MULTI_TENANT_ATS = [
@@ -863,7 +862,7 @@ ${rawText}`;
 
         const cleanDom = extractCleanDomain(targetUrl);
         if (!cleanDom || ['localhost', '127.0.0.1'].includes(cleanDom) || isProtectedDomain(cleanDom)) {
-          errorMsg.textContent = 'Поисковые агрегаторы (LinkedIn, Hirify, Indeed, Glassdoor) нельзя блокировать. Заблокируй компанию или перейди на сайт ATS.';
+          errorMsg.textContent = 'Поисковые агрегаторы (LinkedIn, Hirify, Upwork) нельзя блокировать. Заблокируй компанию или перейди на сайт ATS.';
           errorMsg.classList.remove('hidden');
           return;
         }

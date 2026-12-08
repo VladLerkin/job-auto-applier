@@ -1,5 +1,11 @@
 # Release Notes
 
+## v1.3.27
+**Release Date:** December 8, 2026
+
+### Bug Fixes & Improvements
+- **Updated Protected Search Aggregator List (`background.js`, `content-detector.js`, `popup.js`):** Replaced `indeed.com` and `glassdoor.com` with `upwork.com` in `SEARCH_AGGREGATOR_DOMAINS` and `isProtectedDomain()`, allowing Indeed and Glassdoor domains to be blacklisted while protecting `upwork.com` (alongside `linkedin.com` and `hirify.me`), and updated the popup validation message accordingly.
+
 ## v1.3.26
 **Release Date:** December 7, 2026
 

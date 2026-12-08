@@ -24,8 +24,7 @@
   const SEARCH_AGGREGATOR_DOMAINS = [
     'linkedin.com',
     'hirify.me',
-    'indeed.com',
-    'glassdoor.com'
+    'upwork.com'
   ];
 
   function isProtectedDomain(host) {
@@ -33,7 +32,7 @@
     const h = host.toLowerCase();
     if (CAPTCHA_AND_UTILITY_DOMAINS.some(c => h === c || h.endsWith('.' + c))) return true;
     if (SEARCH_AGGREGATOR_DOMAINS.some(s => h === s || h.endsWith('.' + s))) return true;
-    if (/(^|\.)(linkedin|hirify|indeed|glassdoor)\.[a-z.]+$/.test(h)) return true;
+    if (/(^|\.)(linkedin|hirify|upwork)\.[a-z.]+$/.test(h)) return true;
     return false;
   }
   const DEFAULT_BAD_DOMAINS = ['cims.com', 'icims.com'];
