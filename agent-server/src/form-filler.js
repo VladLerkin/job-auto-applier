@@ -502,6 +502,7 @@ async function fillForm(page, { cvText, apiKey, typesafeApiKey, modelName, profi
             }
 
             if (isCancelledFn()) {
+                if (geminiPromise) geminiPromise.catch(() => {});
                 logToFile('🛑 Agent loop cancelled by user (during LLM wait).');
                 return { success: false, error: 'Stopped by user' };
             }

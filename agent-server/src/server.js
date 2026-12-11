@@ -13,6 +13,19 @@ const { detectEmailApplication, generateEmailDraft, openGmailDraft } = require('
 
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
+// ── Global Process Error Guards ─────────────────────────────────────────────
+// Prevent stray async protocol errors (e.g. Playwright CDP dialog races) from
+// silently crashing the server, and ensure all errors are recorded in agent.log.
+process.on('unhandledRejection', (reason) => {
+    const detail = reason instanceof Error ? (reason.stack || reason.message) : String(reason);
+    logToFile(`⚠️ Unhandled Promise Rejection (server kept alive): ${detail}`);
+});
+
+process.on('uncaughtException', (err) => {
+    const detail = err instanceof Error ? (err.stack || err.message) : String(err);
+    logToFile(`❌ Uncaught Exception: ${detail}`);
+});
+
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
@@ -25,7 +38,7 @@ const TIMEOUT_MS = TIMEOUT_MINUTES * 60 * 1000;
 function resetInactivityTimer() {
     clearTimeout(inactivityTimer);
     inactivityTimer = setTimeout(() => {
-        console.log(`\n[Auto-Shutdown] No activity for ${TIMEOUT_MINUTES} minutes. Shutting down agent server...`);
+        logToFile(`[Auto-Shutdown] No activity for ${TIMEOUT_MINUTES} minutes. Shutting down agent server...`);
         process.exit(0);
     }, TIMEOUT_MS);
 }
@@ -121,13 +134,13 @@ app.post('/fill', async (req, res) => {
         localModelPath = path.resolve(__dirname, '..', 'models', path.basename(localModelPath));
     }
 
-    // Save PDF to a temp file if provided
-    const tempPdfPath = saveTempPdf(cvPdfBase64, cvPdfName);
-
     let browser;
     let coverLetterTempPdf = null;
 
     try {
+        // Save PDF to a temp file if provided
+        const tempPdfPath = saveTempPdf(cvPdfBase64, cvPdfName);
+
         console.log(`Connecting to Chrome on port 9222...`);
         try {
             browser = await connectToBrowser();
@@ -217,13 +230,15 @@ app.post('/fill', async (req, res) => {
         });
 
     } catch (error) {
-        console.error("Agent Error:", error);
+        logToFile(`❌ Agent Error: ${error.stack || error.message}`);
         if (!res.headersSent) {
             res.status(500).json({ error: error.message });
         }
     } finally {
         if (browser) {
-            try { await browser.disconnect(); } catch(e) { /* ignore */ }
+            // For connectOverCDP(), browser.close() disconnects the CDP WebSocket
+            // without closing the user's Chrome browser. (browser.disconnect() does not exist in Playwright.)
+            try { await browser.close(); } catch(e) { logToFile(`⚠️ Failed to disconnect CDP browser: ${e.message}`); }
         }
         // We DO NOT delete tempPdfPath or coverLetterTempPdf here.
         // The user's browser needs to access these files from disk when they manually click "Submit".
@@ -263,10 +278,11 @@ app.post('/draft-email', async (req, res) => {
         localModelPath = path.resolve(__dirname, '..', 'models', path.basename(localModelPath));
     }
 
-    const tempPdfPath = saveTempPdf(cvPdfBase64, cvPdfName);
     let browser;
 
     try {
+        const tempPdfPath = saveTempPdf(cvPdfBase64, cvPdfName);
+
         try {
             browser = await connectToBrowser();
         } catch (e) {
@@ -307,13 +323,13 @@ app.post('/draft-email', async (req, res) => {
             emailDraft: gmailResult
         });
     } catch (error) {
-        console.error('Draft Email Error:', error);
+        logToFile(`❌ Draft Email Error: ${error.stack || error.message}`);
         if (!res.headersSent) {
             res.status(500).json({ error: error.message });
         }
     } finally {
         if (browser) {
-            try { await browser.disconnect(); } catch (e) { /* ignore */ }
+            try { await browser.close(); } catch (e) { logToFile(`⚠️ Failed to disconnect CDP browser: ${e.message}`); }
         }
         isFilling = false;
     }

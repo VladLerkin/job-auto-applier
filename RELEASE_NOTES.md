@@ -1,5 +1,12 @@
 # Release Notes
 
+## v1.3.28
+**Release Date:** December 12, 2026
+
+### Bug Fixes & Improvements
+- **Fixed Periodic Server Crashes from Leaked Playwright CDP Connections (`server.js`):** Replaced non-existent `browser.disconnect()` calls with `browser.close()` in `/fill` and `/draft-email` `finally` blocks so each CDP WebSocket connection is cleanly detached without closing Chrome, preventing multiple leaked Playwright `DialogManager` instances from racing on JavaScript dialogs (`ProtocolError: Page.handleJavaScriptDialog: No dialog is showing`).
+- **Global Crash Guards & File Logging (`server.js`, `form-filler.js`):** Added `unhandledRejection` and `uncaughtException` handlers that log full stack traces to `agent.log` without crashing on stray async protocol errors, moved `saveTempPdf()` inside `try/catch`, logged auto-shutdowns and route errors to `agent.log`, and attached `.catch(() => {})` to abandoned `geminiPromise` calls on user cancellation.
+
 ## v1.3.27
 **Release Date:** December 8, 2026
 
