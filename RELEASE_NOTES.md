@@ -1,5 +1,12 @@
 # Release Notes
 
+## v1.3.29
+**Release Date:** December 12, 2026
+
+### Maintenance & Tooling
+- **Updated Stable Dependencies & Security Fixes:** Updated `jsdom` (`30.1.1` → `30.1.3`), `@google/genai` (`2.22.0` → `3.9.0`), `node-llama-cpp` (`3.21.1` → `3.22.4`), and `playwright` (`1.63.0` → `1.66.0`), resolving security advisories in `undici`, `ws`, and other transitive packages (`0` vulnerabilities in root; `9` → `1` in `agent-server`).
+- **Added `check-updates` Agent Skill (`.agents/skills/check-updates/SKILL.md`):** Added a standardized skill for checking outdated npm dependencies, updating to stable releases only, running `npm audit fix`, updating Playwright Chromium when needed, and verifying syntax and unit tests.
+
 ## v1.3.28
 **Release Date:** December 12, 2026
 
