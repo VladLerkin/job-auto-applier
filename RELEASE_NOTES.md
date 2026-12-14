@@ -1,5 +1,12 @@
 # Release Notes
 
+## v1.3.30
+**Release Date:** December 14, 2026
+
+### UI & Documentation
+- **Support the Project:** Added a "Support the Project" DonationAlerts button to the Chrome extension Settings tab (`chrome-extension/popup/popup.html`, `chrome-extension/popup/popup.css`) and a DonationAlerts badge and section to `README.md`.
+- **Maintenance:** Added `README.md` review step to the `check-updates` skill.
+
 ## v1.3.29
 **Release Date:** December 12, 2026
 

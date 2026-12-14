@@ -263,3 +263,33 @@ textarea {
   display: flex;
   gap: 10px;
 }
+
+.support-footer {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #e5e7eb;
+  text-align: center;
+}
+
+.support-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 1.5px solid #fdba74;
+  border-radius: 6px;
+  font-weight: 600;
+  font-size: 13px;
+  text-decoration: none;
+  background-color: #fff7ed;
+  color: #c2410c;
+  transition: background-color 0.2s, border-color 0.2s;
+  box-sizing: border-box;
+}
+
+.support-btn:hover {
+  background-color: #ffedd5;
+  border-color: #fb923c;
+}
