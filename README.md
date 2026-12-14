@@ -1,5 +1,7 @@
 # job auto applier (Job form autofiller)
 
+[![Support the Project](https://img.shields.io/badge/Support%20the%20Project-DonationAlerts-F57507.svg)](https://www.donationalerts.com/r/vladlerkin)
+
 See what's new in the [Release Notes](RELEASE_NOTES.md). | [Architecture & Design](docs/DESIGN.md)
 
 ## Why this program is needed
@@ -55,3 +57,15 @@ In order for the extension to work properly and fill out forms, the following tw
 
 1. **Gemini API Key** (access to the AI is impossible without a key).
 2. **Your CV / Resume Text** (without your resume, the agent will have nothing to fill into the application form).
+
+## ❤️ Support the Project
+
+**job-auto-applier** is a free, open-source project built and maintained to save job seekers time on repetitive application forms.
+
+If you find this project useful and would like to support its ongoing development, you can make a donation via DonationAlerts:
+
+[![Support via DonationAlerts](https://img.shields.io/badge/Support%20via%20DonationAlerts-F57507?style=for-the-badge)](https://www.donationalerts.com/r/vladlerkin)
+
+👉 [https://www.donationalerts.com/r/vladlerkin](https://www.donationalerts.com/r/vladlerkin)
+
+Thank you for supporting open-source! 🙏
