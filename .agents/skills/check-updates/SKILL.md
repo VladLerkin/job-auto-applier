@@ -45,3 +45,4 @@ description: Check for Node.js (npm) dependency updates in root and agent-server
    npm test
    ```
 3. Verify `npm audit` reports 0 remaining vulnerabilities (or document any unfixable transitive advisories).
+4. Review `README.md` and update any mentioned stack, runtime, or default model versions if they changed.
