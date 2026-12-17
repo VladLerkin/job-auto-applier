@@ -1,5 +1,12 @@
 # Release Notes
 
+## v1.3.32
+**Release Date:** December 17, 2026
+
+### Maintenance & Tooling
+- **Updated Stable Dependencies:** Updated `@google/genai` (`3.9.0` → `3.11.1`) and transitive packages (`@bramus/specificity`, `tldts`, `tldts-core`, `whatwg-url`, `@reflink/reflink`, `ignore`, `ws`) across root and `agent-server`.
+- **Pinned Explicit Semver Ranges (`agent-server/package.json`):** Replaced `"latest"` tags with explicit stable semver ranges for `@google/genai` (`^3.11.1`) and `playwright` (`^1.66.0`).
+
 ## v1.3.31
 **Release Date:** December 17, 2026
 
