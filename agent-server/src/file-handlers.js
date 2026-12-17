@@ -69,10 +69,15 @@ async function findLabelledFileInput(page, keywords) {
                 // 3. Walk up the DOM to find sibling text, but STOP if ancestor contains multiple file inputs
                 let node = el.parentElement || (el.getRootNode && el.getRootNode().host) || null;
                 for (let depth = 0; depth < 8 && node; depth++) {
-                    if (node.tagName === 'FORM' || node.tagName === 'BODY') break;
+                    if (node.tagName === 'BODY') break;
+                    if (node.tagName === 'FORM') {
+                        // Allow walking past single-field upload wrapper forms (e.g. SAPUI5 sap.ui.unified.FileUploader)
+                        const hasOtherInputs = node.querySelectorAll && node.querySelectorAll('input:not([type="file"]):not([type="hidden"]), textarea, select').length > 0;
+                        if (hasOtherInputs) break;
+                    }
                     if (node.querySelectorAll && node.querySelectorAll('input[type="file"]').length > 1) break;
 
-                    const labelEls = node.querySelectorAll ? node.querySelectorAll('label, span, div, button, p, h1, h2, h3, h4') : [];
+                    const labelEls = node.querySelectorAll ? node.querySelectorAll('label, span, div, button, p, h1, h2, h3, h4, [role="heading"]') : [];
                     for (const label of labelEls) {
                         const text = (label.innerText || '').toLowerCase().trim();
                         if (text.length > 0 && text.length < 150 && kws.some(kw => text.includes(kw.toLowerCase()))) return true;

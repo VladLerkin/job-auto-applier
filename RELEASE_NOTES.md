@@ -1,5 +1,14 @@
 # Release Notes
 
+## v1.3.31
+**Release Date:** December 17, 2026
+
+### New Features & Bug Fixes
+- **SAPUI5 Easy Apply Support (`dom-extractor.js`, `form-filler.js`, `server.js`):** Added full support for SAPUI5 Easy Apply job forms (`hana.ondemand.com/easyapply`), including `sap.m.Select` custom comboboxes (resolving labels from `for="<id>-hiddenInput"`, `aria-labelledby`, and ancestor `HBox` wrappers while skipping hidden proxy elements), `sap.m.Switch` consent toggles with adjacent description text, and `sap.m.RadioButtonGroup` / `sap.m.Table` (`SingleSelectLeft`) radios with question context and row labels.
+- **SAPUI5 Dropdown Popover Selection (`form-filler.js`):** Updated `selectOption` to open `.sapMSlt` controls via their inner `.sapMSltArrow` / `.sapMSltLabel` hit targets and match `.sapMSelectListItem` popover options (including partial substring matches).
+- **SAPUI5 File Upload Detection (`file-handlers.js`):** Updated `findLabelledFileInput` to walk past single-field upload wrapper `<form>` elements (used by `sap.ui.unified.FileUploader`) so CV and Cover letter inputs are matched reliably.
+- **Unit Test Coverage:** Added `agent-server/tests/unit/sapui5-easyapply.test.js` covering SAPUI5 DOM extraction, popover option selection, switch/radio toggling, and file uploader detection.
+
 ## v1.3.30
 **Release Date:** December 14, 2026
 

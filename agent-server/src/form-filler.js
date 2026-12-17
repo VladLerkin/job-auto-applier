@@ -172,7 +172,19 @@ async function executeAction(page, action) {
             await page.waitForTimeout(200);
         } else {
             // 1. Click on the element to focus/open it
-            await targetLocator.click({ timeout: 2000 });
+            // For SAPUI5 sap.m.Select wrappers (.sapMSlt), click the inner arrow/label span directly
+            // because child spans cover the wrapper and can cause Playwright hit-target issues.
+            const isSapSelect = await targetLocator.evaluate(el => el.classList && el.classList.contains('sapMSlt')).catch(() => false);
+            if (isSapSelect) {
+                const trigger = targetLocator.locator('.sapMSltArrow, .sapMSltLabel, [id$="-arrow"], [id$="-label"]').first();
+                if (await trigger.count().catch(() => 0) > 0) {
+                    await trigger.click({ timeout: 2000 }).catch(() => targetLocator.click({ force: true, timeout: 2000 }));
+                } else {
+                    await targetLocator.click({ force: true, timeout: 2000 });
+                }
+            } else {
+                await targetLocator.click({ timeout: 2000 });
+            }
             await page.waitForTimeout(100);
             
             // 2. Clear existing value and type search text (only if it's an input)
@@ -229,11 +241,12 @@ async function executeAction(page, action) {
                 } catch(e) { /* try next strategy */ }
             }
             
-            // Strategy 3: Click by common list item selectors
+            // Strategy 3: Click by common list item selectors (including SAPUI5 .sapMSelectListItem)
             if (!optionClicked) {
                 try {
-                    const listItems = targetFrame.locator('[role="listbox"] li, [role="listbox"] [role="option"], [class*="dropdown"] li, [class*="dropdown"] a, [class*="menu"] li');
+                    const listItems = targetFrame.locator('[role="listbox"] li, [role="listbox"] [role="option"], .sapMSelectListItem, [class*="dropdown"] li, [class*="dropdown"] a, [class*="menu"] li');
                     const count = await listItems.count();
+                    let partialMatchIndex = -1;
                     for (let i = 0; i < count; i++) {
                         const text = await listItems.nth(i).innerText();
                         const optionText = text.toLowerCase().trim();
@@ -242,6 +255,13 @@ async function executeAction(page, action) {
                             optionClicked = true;
                             break;
                         }
+                        if (partialMatchIndex === -1 && (optionText.includes(matchText) || (altMatchText && optionText.includes(altMatchText)))) {
+                            partialMatchIndex = i;
+                        }
+                    }
+                    if (!optionClicked && partialMatchIndex !== -1) {
+                        await listItems.nth(partialMatchIndex).click({ force: true, timeout: 1000 });
+                        optionClicked = true;
                     }
                 } catch(e) { /* try next strategy */ }
             }
@@ -331,8 +351,8 @@ Rules:
 3. NATIVE <select> DROPDOWNS: tag="select" with "options" array → use "selectNative":
    { "action": "selectNative", "id": "<id>", "value": "Yes" }
 
-4. RADIO BUTTONS: type="radio" → use "click".
-5. CHECKBOXES: type="checkbox" → use "click" to toggle on.
+4. RADIO BUTTONS: type="radio" or role="radio" → use "click".
+5. CHECKBOXES & SWITCHES: type="checkbox", role="checkbox", or role="switch" → use "click" to toggle on (if "checked": false).
 6. Phone Country Code: click "Country code" button, then clickText the correct country.
 
 7. DATES - CRITICAL:
@@ -415,7 +435,7 @@ async function fillForm(page, { cvText, apiKey, typesafeApiKey, modelName, profi
             const hasFormFields = domState.some(el => 
                 (['input', 'textarea', 'select'].includes(el.tag) && el.type !== 'hidden') ||
                 el.tag === 'button' ||
-                ['textbox', 'combobox', 'listbox', 'radio', 'checkbox'].includes(el.role) ||
+                ['textbox', 'combobox', 'listbox', 'radio', 'checkbox', 'switch'].includes(el.role) ||
                 el.tag.includes('-button')
             );
             if (!hasFormFields) {
@@ -443,7 +463,7 @@ async function fillForm(page, { cvText, apiKey, typesafeApiKey, modelName, profi
             
             const binaryFields = domState.filter(el => 
                 (el.tag === 'input' && (el.type === 'radio' || el.type === 'checkbox')) ||
-                el.role === 'checkbox' || el.role === 'radio' ||
+                el.role === 'checkbox' || el.role === 'radio' || el.role === 'switch' ||
                 (el.tag === 'select' && el.options && el.options.length > 0)
             );
             const textFields = domState.filter(el => 
