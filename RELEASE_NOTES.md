@@ -1,5 +1,13 @@
 # Release Notes
 
+## v1.3.33
+**Release Date:** December 18, 2026
+
+### Bug Fixes & Improvements
+- **Custom Datepicker Support (Phenom / `react-datepicker`):** Updated `executeAction` in `agent-server/src/form-filler.js` with `parseDateValue()`, `fillDatePicker()`, and `closeOpenDatePickers()` to automatically select target years and months (or days) inside custom month-year and calendar popups (such as `From*` and `To*` on Phenom career portals) instead of failing on controlled/read-only text inputs.
+- **Prevent Overlapping Calendar Popups:** Added cleanup before opening a datepicker and after selection (`Escape`, blur, and outside `mousedown`) so two calendars are never left open simultaneously.
+- **Unit Test Coverage:** Expanded `agent-server/tests/unit/date-logic.test.js` with tests for date parsing, Phenom-style `From*`/`To*` `react-datepicker` selection (verifying at most one calendar is open at a time), and unmarked custom month-year picker fallback navigation.
+
 ## v1.3.32
 **Release Date:** December 17, 2026
 

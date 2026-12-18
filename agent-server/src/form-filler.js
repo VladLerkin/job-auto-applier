@@ -7,6 +7,360 @@ const { askAgy } = require('./agy');
 const { extractDOM } = require('./dom-extractor');
 const { initJev, askJev } = require('./jev');
 
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH_FULL = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'
+];
+
+/**
+ * Parse common date strings (MM/YYYY, MM/YY, YYYY-MM, YYYY-MM-DD, MM/DD/YYYY, "Dec 2017", "December 2017")
+ * into { year, month, day } or null if the value is not a recognized date.
+ */
+function parseDateValue(raw) {
+    if (typeof raw !== 'string') return null;
+    const str = raw.trim();
+    if (!str) return null;
+
+    // YYYY-MM-DD or YYYY/MM/DD
+    let m = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+    if (m) {
+        const year = parseInt(m[1], 10);
+        const month = parseInt(m[2], 10);
+        const day = parseInt(m[3], 10);
+        if (year >= 1900 && year <= 2100 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+            return { year, month, day };
+        }
+        return null;
+    }
+
+    // YYYY-MM or YYYY/MM
+    m = str.match(/^(\d{4})[-/](\d{1,2})$/);
+    if (m) {
+        const year = parseInt(m[1], 10);
+        const month = parseInt(m[2], 10);
+        if (year >= 1900 && year <= 2100 && month >= 1 && month <= 12) {
+            return { year, month, day: null };
+        }
+        return null;
+    }
+
+    // MM/YYYY or M/YYYY or MM-YYYY
+    m = str.match(/^(\d{1,2})[-/](\d{4})$/);
+    if (m) {
+        const month = parseInt(m[1], 10);
+        const year = parseInt(m[2], 10);
+        if (year >= 1900 && year <= 2100 && month >= 1 && month <= 12) {
+            return { year, month, day: null };
+        }
+        return null;
+    }
+
+    // MM/YY or M/YY
+    m = str.match(/^(\d{1,2})\/(\d{2})$/);
+    if (m) {
+        const month = parseInt(m[1], 10);
+        const yy = parseInt(m[2], 10);
+        if (month >= 1 && month <= 12) {
+            const currentYY = new Date().getFullYear() % 100;
+            const year = yy <= currentYY + 10 ? 2000 + yy : 1900 + yy;
+            return { year, month, day: null };
+        }
+        return null;
+    }
+
+    // MM/DD/YYYY or DD/MM/YYYY
+    m = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+    if (m) {
+        let first = parseInt(m[1], 10);
+        let second = parseInt(m[2], 10);
+        const year = parseInt(m[3], 10);
+        if (year < 1900 || year > 2100) return null;
+        let month = first;
+        let day = second;
+        if (first > 12 && second <= 12) {
+            day = first;
+            month = second;
+        }
+        if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+            return { year, month, day };
+        }
+        return null;
+    }
+
+    // "Dec 2017", "December 2017", "Dec, 2017"
+    m = str.match(/^([A-Za-z]+)\.?,?\s+(\d{4})$/);
+    if (m) {
+        const token = m[1].toLowerCase();
+        const year = parseInt(m[2], 10);
+        const idx = MONTH_SHORT.findIndex((s, i) => s.toLowerCase() === token || MONTH_FULL[i].toLowerCase() === token);
+        if (idx !== -1 && year >= 1900 && year <= 2100) {
+            return { year, month: idx + 1, day: null };
+        }
+        return null;
+    }
+
+    return null;
+}
+
+/**
+ * Close any currently open custom datepicker popups (e.g. react-datepicker)
+ * so multiple calendars are never open simultaneously or obstructing inputs.
+ */
+async function closeOpenDatePickers(page, frame) {
+    const hasOpen = await frame.evaluate(() => {
+        const poppers = document.querySelectorAll('.react-datepicker-popper, .react-datepicker, [role="listbox"][aria-label^="month " i]');
+        for (const el of poppers) {
+            const r = el.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) return true;
+        }
+        return false;
+    }).catch(() => false);
+    if (!hasOpen) return;
+
+    await page.keyboard.press('Escape').catch(() => {});
+    await frame.evaluate(() => {
+        const active = document.activeElement;
+        if (active && active !== document.body && typeof active.blur === 'function') {
+            active.blur();
+        }
+        document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+        document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    }).catch(() => {});
+    await page.waitForTimeout(120);
+}
+
+/**
+ * Check if a custom datepicker popup (such as react-datepicker) is open for targetLocator,
+ * and if so, select the parsed { year, month, day } via the calendar UI and ensure it closes.
+ *
+ * @returns {Promise<boolean>} true if date was selected via datepicker popup, false otherwise.
+ */
+async function fillDatePicker(page, targetLocator, targetFrame, parsedDate, { alreadyOpen = false } = {}) {
+    if (!parsedDate || !parsedDate.year || !parsedDate.month) return false;
+
+    try {
+        if (!alreadyOpen) {
+            await closeOpenDatePickers(page, targetFrame);
+            try {
+                await targetLocator.click({ timeout: 2000 });
+            } catch (e) {
+                await targetLocator.click({ force: true, timeout: 2000 });
+            }
+            await page.waitForTimeout(200);
+        }
+
+        // Locate and tag the active popup belonging to targetLocator
+        const foundPopup = await targetLocator.evaluate(el => {
+            const root = el.getRootNode();
+            root.querySelectorAll('[data-arf-active-dp]').forEach(n => n.removeAttribute('data-arf-active-dp'));
+
+            const isVisible = (node) => {
+                if (!node) return false;
+                const r = node.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) return false;
+                const st = window.getComputedStyle(node);
+                return st.display !== 'none' && st.visibility !== 'hidden';
+            };
+
+            // 1. Search ancestors (up to 4 levels) scoped to this single datepicker field
+            let anc = el.parentElement;
+            for (let i = 0; i < 4 && anc && anc.tagName !== 'FORM' && anc.tagName !== 'BODY'; i++) {
+                if (anc.querySelectorAll('.react-datepicker-wrapper').length > 1) break;
+                const candidates = anc.querySelectorAll('.react-datepicker, .react-datepicker-popper');
+                for (const c of candidates) {
+                    if (isVisible(c)) {
+                        c.setAttribute('data-arf-active-dp', '1');
+                        return true;
+                    }
+                }
+                const listboxes = anc.querySelectorAll('[role="listbox"][aria-label*="month" i]');
+                for (const lb of listboxes) {
+                    if (isVisible(lb)) {
+                        const container = lb.closest('.react-datepicker, .react-datepicker-popper, [role="dialog"]') || lb.parentElement || lb;
+                        container.setAttribute('data-arf-active-dp', '1');
+                        return true;
+                    }
+                }
+                anc = anc.parentElement;
+            }
+
+            // 2. Fallback for portal-rendered popups attached to body/root
+            const allPopups = Array.from(root.querySelectorAll('.react-datepicker, .react-datepicker-popper')).filter(isVisible);
+            if (allPopups.length > 0) {
+                allPopups[allPopups.length - 1].setAttribute('data-arf-active-dp', '1');
+                return true;
+            }
+            const allListboxes = Array.from(root.querySelectorAll('[role="listbox"][aria-label*="month" i]')).filter(isVisible);
+            if (allListboxes.length > 0) {
+                const lb = allListboxes[allListboxes.length - 1];
+                const container = lb.closest('.react-datepicker, .react-datepicker-popper, [role="dialog"]') || lb.parentElement || lb;
+                container.setAttribute('data-arf-active-dp', '1');
+                return true;
+            }
+            return false;
+        }).catch(() => false);
+
+        if (!foundPopup) return false;
+
+        const popup = targetFrame.locator('[data-arf-active-dp="1"]').first();
+        const targetYearStr = String(parsedDate.year);
+        const monthIndex = parsedDate.month - 1;
+        const shortMonth = MONTH_SHORT[monthIndex];
+        const fullMonth = MONTH_FULL[monthIndex];
+
+        // 1. Select the target year
+        const yearSelectResult = await popup.evaluate((p, yr) => {
+            const selects = Array.from(p.querySelectorAll('select'));
+            for (const sel of selects) {
+                const opts = Array.from(sel.options || []);
+                const looksLikeYearSelect = opts.some(o => /^\d{4}$/.test((o.text || o.value || '').trim()));
+                if (!looksLikeYearSelect) continue;
+                const match = opts.find(o => (o.value || '').trim() === yr || (o.text || '').trim() === yr);
+                if (!match) return { found: true, available: false };
+                sel.setAttribute('data-arf-dp-year-select', '1');
+                return { found: true, available: true, value: match.value };
+            }
+            return { found: false, available: false };
+        }, targetYearStr).catch(() => ({ found: false, available: false }));
+
+        if (yearSelectResult.found) {
+            if (!yearSelectResult.available) {
+                console.log(`[DatePicker] Target year ${targetYearStr} is not available in year dropdown.`);
+                return false;
+            }
+            const yearSelect = popup.locator('[data-arf-dp-year-select="1"]').first();
+            await yearSelect.selectOption(yearSelectResult.value, { timeout: 2000 });
+            await page.waitForTimeout(150);
+        } else {
+            // Navigate year via Previous/Next buttons if no year <select> exists
+            for (let step = 0; step < 30; step++) {
+                const currentYear = await popup.evaluate(p => {
+                    const header = p.querySelector('.react-datepicker__current-month, .react-datepicker-year-header, [class*="header"]');
+                    const txt = (header ? header.textContent : p.textContent) || '';
+                    const m = txt.match(/\b(19|20)\d{2}\b/);
+                    if (m) return parseInt(m[0], 10);
+                    const lb = p.querySelector('[role="listbox"][aria-label]');
+                    if (lb) {
+                        const lm = lb.getAttribute('aria-label').match(/\b(19|20)\d{2}\b/);
+                        if (lm) return parseInt(lm[0], 10);
+                    }
+                    return null;
+                }).catch(() => null);
+                if (currentYear === null || currentYear === parsedDate.year) break;
+                const dir = parsedDate.year < currentYear ? 'prev' : 'next';
+                const navBtn = dir === 'prev'
+                    ? popup.locator('button[aria-label*="Previous" i], .react-datepicker__navigation--previous').first()
+                    : popup.locator('button[aria-label*="Next" i], .react-datepicker__navigation--next').first();
+                if (await navBtn.count().catch(() => 0) === 0) break;
+                await navBtn.click({ timeout: 1000 }).catch(() => {});
+                await page.waitForTimeout(80);
+            }
+        }
+
+        // 2. Check if this is a Month-Year picker (grid of Jan..Dec options)
+        const monthTargetFound = await popup.evaluate((p, { idx, shortName, fullName }) => {
+            p.querySelectorAll('[data-arf-dp-target]').forEach(n => n.removeAttribute('data-arf-dp-target'));
+            const candidates = Array.from(p.querySelectorAll('[role="option"], .react-datepicker__month-text, button'));
+            const shortLower = shortName.toLowerCase();
+            const fullLower = fullName.toLowerCase();
+
+            for (const el of candidates) {
+                const cls = typeof el.className === 'string' ? el.className : '';
+                const ariaLabel = (el.getAttribute('aria-label') || '').trim();
+                const ariaLower = ariaLabel.toLowerCase();
+                const text = (el.innerText || el.textContent || '').trim().replace(/\.$/, '').toLowerCase();
+
+                const isDisabled = el.disabled ||
+                    el.getAttribute('aria-disabled') === 'true' ||
+                    cls.includes('disabled') ||
+                    ariaLower.startsWith('not available');
+
+                const matchesClass = new RegExp(`(?:^|\\s)react-datepicker__month-${idx}(?:\\s|$)`).test(cls);
+                const matchesText = text === shortLower || text === fullLower;
+                const matchesAria = ariaLower.includes(`choose ${fullLower}`) || ariaLower.includes(`choose ${shortLower}`);
+
+                if (matchesClass || matchesText || matchesAria) {
+                    if (isDisabled) return { found: true, disabled: true };
+                    el.setAttribute('data-arf-dp-target', '1');
+                    return { found: true, disabled: false };
+                }
+            }
+            return { found: false, disabled: false };
+        }, { idx: monthIndex, shortName: shortMonth, fullName: fullMonth }).catch(() => ({ found: false, disabled: false }));
+
+        if (monthTargetFound.found) {
+            if (monthTargetFound.disabled) {
+                console.log(`[DatePicker] Target month ${fullMonth} ${targetYearStr} is disabled/not available.`);
+                return false;
+            }
+            const monthEl = popup.locator('[data-arf-dp-target="1"]').first();
+            await monthEl.click({ timeout: 2000 });
+            await page.waitForTimeout(200);
+            return true;
+        }
+
+        // 3. Full Day-Month-Year picker fallback
+        const monthSelectResult = await popup.evaluate((p, { idx, shortName, fullName }) => {
+            const selects = Array.from(p.querySelectorAll('select'));
+            for (const sel of selects) {
+                const opts = Array.from(sel.options || []);
+                const looksLikeMonth = opts.some(o => /january|february|march/i.test(o.text || ''));
+                if (!looksLikeMonth) continue;
+                const match = opts.find(o => {
+                    const t = (o.text || '').trim().toLowerCase();
+                    return t === fullName.toLowerCase() || t === shortName.toLowerCase() || o.value === String(idx);
+                });
+                if (!match) return { found: true, available: false };
+                sel.setAttribute('data-arf-dp-month-select', '1');
+                return { found: true, available: true, value: match.value };
+            }
+            return { found: false, available: false };
+        }, { idx: monthIndex, shortName: shortMonth, fullName: fullMonth }).catch(() => ({ found: false, available: false }));
+
+        if (monthSelectResult.found && monthSelectResult.available) {
+            await popup.locator('[data-arf-dp-month-select="1"]').first().selectOption(monthSelectResult.value, { timeout: 2000 });
+            await page.waitForTimeout(150);
+        }
+
+        const targetDay = parsedDate.day || 1;
+        const dayFound = await popup.evaluate((p, dayNum) => {
+            p.querySelectorAll('[data-arf-dp-target]').forEach(n => n.removeAttribute('data-arf-dp-target'));
+            const days = Array.from(p.querySelectorAll('.react-datepicker__day, [role="gridcell"], [role="option"]'));
+            for (const el of days) {
+                const cls = typeof el.className === 'string' ? el.className : '';
+                const ariaLower = (el.getAttribute('aria-label') || '').toLowerCase();
+                if (cls.includes('outside-month') || cls.includes('disabled') || el.getAttribute('aria-disabled') === 'true' || ariaLower.startsWith('not available')) {
+                    continue;
+                }
+                const text = (el.innerText || el.textContent || '').trim();
+                if (text === String(dayNum)) {
+                    el.setAttribute('data-arf-dp-target', '1');
+                    return true;
+                }
+            }
+            return false;
+        }, targetDay).catch(() => false);
+
+        if (dayFound) {
+            await popup.locator('[data-arf-dp-target="1"]').first().click({ timeout: 2000 });
+            await page.waitForTimeout(200);
+            return true;
+        }
+
+        return false;
+    } finally {
+        await targetFrame.evaluate(() => {
+            document.querySelectorAll('[data-arf-active-dp]').forEach(n => n.removeAttribute('data-arf-active-dp'));
+            document.querySelectorAll('[data-arf-dp-target]').forEach(n => n.removeAttribute('data-arf-dp-target'));
+            document.querySelectorAll('[data-arf-dp-year-select]').forEach(n => n.removeAttribute('data-arf-dp-year-select'));
+            document.querySelectorAll('[data-arf-dp-month-select]').forEach(n => n.removeAttribute('data-arf-dp-month-select'));
+        }).catch(() => {});
+        await closeOpenDatePickers(page, targetFrame);
+    }
+}
+
 /**
  * Execute a single action on the page (fill, click, clickText, selectOption, selectNative).
  */
@@ -29,11 +383,21 @@ async function executeAction(page, action) {
     }
 
     if (action.action === 'fill') {
-        const { tagName, inputType, isContentEditable } = await targetLocator.evaluate(el => ({
-            tagName: el.tagName,
-            inputType: el.type || '',
-            isContentEditable: Boolean(el.isContentEditable)
-        })).catch(() => ({ tagName: '', inputType: '', isContentEditable: false }));
+        const { tagName, inputType, isContentEditable, isDatePickerInput, isReadOnly } = await targetLocator.evaluate(el => {
+            const cls = typeof el.className === 'string' ? el.className.toLowerCase() : '';
+            const inDatePicker = Boolean(
+                el.closest('.react-datepicker-wrapper, .react-datepicker__input-container') ||
+                cls.includes('datepicker') ||
+                cls.includes('date-picker')
+            );
+            return {
+                tagName: el.tagName,
+                inputType: el.type || '',
+                isContentEditable: Boolean(el.isContentEditable),
+                isDatePickerInput: inDatePicker,
+                isReadOnly: Boolean(el.readOnly)
+            };
+        }).catch(() => ({ tagName: '', inputType: '', isContentEditable: false, isDatePickerInput: false, isReadOnly: false }));
         
         // If Gemini tried to fill a button, link, or non-editable div (custom comboboxes), convert it to selectOption
         if (tagName !== 'INPUT' && tagName !== 'TEXTAREA' && !isContentEditable) {
@@ -42,6 +406,17 @@ async function executeAction(page, action) {
             action.select = action.value;
             // Recursively call executeAction to handle it as selectOption
             return executeAction(page, action);
+        }
+
+        const parsedDate = !['date', 'month', 'time'].includes(inputType) ? parseDateValue(action.value) : null;
+
+        // Custom datepicker widgets (e.g. react-datepicker on Phenom): select via calendar popup directly
+        if (parsedDate && (isDatePickerInput || isReadOnly)) {
+            const picked = await fillDatePicker(page, targetLocator, targetFrame, parsedDate);
+            if (picked) {
+                await page.waitForTimeout(200);
+                return;
+            }
         }
         
         try {
@@ -56,6 +431,24 @@ async function executeAction(page, action) {
             }
         } catch (e) {
             throw new Error(`Could not fill element ${action.id}: ${e.message}`);
+        }
+
+        // Fallback: if typing a date opened a custom calendar popup and the typed value didn't stick, pick from the popup
+        if (parsedDate) {
+            const currentVal = await targetLocator.inputValue().catch(() => '');
+            const currentParsed = parseDateValue(currentVal);
+            const valueMatches = currentParsed &&
+                currentParsed.year === parsedDate.year &&
+                currentParsed.month === parsedDate.month &&
+                (!parsedDate.day || !currentParsed.day || currentParsed.day === parsedDate.day);
+            if (!valueMatches) {
+                const picked = await fillDatePicker(page, targetLocator, targetFrame, parsedDate, { alreadyOpen: true });
+                if (!picked) {
+                    await closeOpenDatePickers(page, targetFrame);
+                }
+            } else {
+                await closeOpenDatePickers(page, targetFrame);
+            }
         }
         await page.waitForTimeout(200);
 
@@ -647,4 +1040,4 @@ async function fillForm(page, { cvText, apiKey, typesafeApiKey, modelName, profi
     };
 }
 
-module.exports = { fillForm, executeAction, buildPrompt };
+module.exports = { fillForm, executeAction, buildPrompt, parseDateValue };
