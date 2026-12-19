@@ -1,5 +1,11 @@
 # Release Notes
 
+## v1.3.34
+**Release Date:** December 19, 2026
+
+### Maintenance & Tooling
+- **Updated Stable Dependencies:** Updated `@google/genai` (`3.11.1` → `3.12.0`), `playwright` / `playwright-core` (`1.66.0` → `1.66.1`, Chromium v1260), and transitive packages (`ws` `8.23.3` → `8.23.4`, `@asamuzakjp/dom-selector` `10.0.9` → `10.0.10`, `lru-cache` `11.6.0` → `11.6.3`) across root and `agent-server`.
+
 ## v1.3.33
 **Release Date:** December 18, 2026
 
