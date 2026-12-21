@@ -1,5 +1,12 @@
 # Release Notes
 
+## v1.3.35
+**Release Date:** December 21, 2026
+
+### Cleanup & Refactoring
+- **Removed TypeSafe AI (Jev System One) Integration:** Removed `@typesafe-ai/sdk`, `agent-server/src/jev.js`, and `agent-server/tests/test-jev.js`, and simplified `agent-server/src/form-filler.js` and `agent-server/src/server.js` to route all form-filling actions directly through the configured AI provider (Gemini API, Antigravity CLI, or local GGUF model).
+- **Extension UI & Documentation:** Removed the TypeSafe API Key field from the Chrome extension Settings tab (`chrome-extension/popup/popup.html`, `chrome-extension/popup/popup.js`) and updated `README.md`, `docs/DESIGN.md`, and `.agents/skills/check-updates/SKILL.md`.
+
 ## v1.3.34
 **Release Date:** December 19, 2026
 

@@ -5,7 +5,6 @@ const { askGemini } = require('./gemini');
 const { askLocalLLM } = require('./local-llm');
 const { askAgy } = require('./agy');
 const { extractDOM } = require('./dom-extractor');
-const { initJev, askJev } = require('./jev');
 
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const MONTH_FULL = [
@@ -790,18 +789,13 @@ OR when finished:
  * @param {Object} options - { cvText, apiKey, modelName, profileText, isCancelledFn, provider, localModelPath, agyModel }
  * @returns {Object} { success, allActions, message }
  */
-async function fillForm(page, { cvText, apiKey, typesafeApiKey, modelName, profileText, isCancelledFn, provider = 'gemini', localModelPath = null, agyModel = null, maxSteps = 10, onProgress }) {
+async function fillForm(page, { cvText, apiKey, modelName, profileText, isCancelledFn, provider = 'gemini', localModelPath = null, agyModel = null, maxSteps = 10, onProgress }) {
     let allActions = [];
     let completedEntries = [];
     let previousErrors = [];
     let consecutiveEmptySteps = 0;
     let repeatedActionsCount = 0;
     let lastActionsStr = "";
-    
-    let tsClient = null;
-    if (typesafeApiKey) {
-        tsClient = initJev(typesafeApiKey);
-    }
     
     for (let step = 0; step < maxSteps; step++) {
         if (onProgress) onProgress(step + 1, maxSteps);
@@ -854,112 +848,30 @@ async function fillForm(page, { cvText, apiKey, typesafeApiKey, modelName, profi
                 ? `Completed entries so far: ${completedEntries.join(', ')}` 
                 : 'No entries completed yet.';
             
-            const binaryFields = domState.filter(el => 
-                (el.tag === 'input' && (el.type === 'radio' || el.type === 'checkbox')) ||
-                el.role === 'checkbox' || el.role === 'radio' || el.role === 'switch' ||
-                (el.tag === 'select' && el.options && el.options.length > 0)
-            );
-            const textFields = domState.filter(el => 
-                (el.tag === 'input' && ['text', 'email', 'tel', 'password', 'number', 'url'].includes(el.type)) || 
-                el.tag === 'textarea' || el.role === 'combobox' || el.role === 'textbox' ||
-                el.tag === 'button' // buttons like 'save', 'next'
-            );
-            
-            let result = { actions: [], done: false };
-            let jevActions = [];
-            
-            // ── ROUTING: RUN JEV AND GEMINI CONCURRENTLY ──
-            let jevPromise = null;
-            let geminiPromise = null;
-
-            if (tsClient && binaryFields.length > 0) {
-                jevPromise = askJev(tsClient, cvText, profileText, binaryFields);
-            }
-
-            const actionableTextFields = textFields.filter(el => !el.value && !el.checked);
-            
-            // Launch Gemini concurrently (we don't optimize out Jev fields from the prompt, 
-            // but we filter them out from the results later).
             const prompt = buildPrompt(step, maxSteps, cvText, profileText, domState, errorPrompt, actionSummary);
-            if (!(tsClient && actionableTextFields.length === 0 && binaryFields.length > 0)) {
-                console.log(`🧠 Calling LLM (${provider}) for complex fields and page analysis...`);
-                if (provider === 'local') {
-                    geminiPromise = askLocalLLM(prompt, localModelPath);
-                } else if (provider === 'agy') {
-                    geminiPromise = askAgy(prompt, agyModel);
-                } else {
-                    geminiPromise = askGemini(prompt, apiKey, modelName);
-                }
+            console.log(`🧠 Calling LLM (${provider}) for page analysis...`);
+            let llmResult;
+            if (provider === 'local') {
+                llmResult = await askLocalLLM(prompt, localModelPath);
+            } else if (provider === 'agy') {
+                llmResult = await askAgy(prompt, agyModel);
             } else {
-                console.log("⚡ Skipping Gemini! Jev System One handles the entire page.");
-            }
-
-            // Wait for Jev to finish and execute its actions instantly
-            if (jevPromise) {
-                try {
-                    jevActions = await jevPromise;
-                    if (jevActions && jevActions.length > 0) {
-                        console.log("⚡ Executing Jev actions instantly for immediate visual feedback...");
-                        for (const action of jevActions) {
-                            try {
-                                await executeAction(page, action);
-                                allActions.push(action);
-                            } catch (e) {
-                                console.error(`⚠️ Jev immediate execution failed: ${e.message}`);
-                            }
-                        }
-                    }
-                } catch (e) {
-                    console.error("⚠️ jevPromise error:", e.message);
-                }
+                llmResult = await askGemini(prompt, apiKey, modelName);
             }
 
             if (isCancelledFn()) {
-                if (geminiPromise) geminiPromise.catch(() => {});
                 logToFile('🛑 Agent loop cancelled by user (during LLM wait).');
                 return { success: false, error: 'Stopped by user' };
             }
 
-            // Wait for Gemini to finish
-            if (geminiPromise) {
-                try {
-                    let geminiResult = await geminiPromise;
-                    fs.writeFileSync(path.join(__dirname, '..', 'debug_gemini.json'), JSON.stringify(geminiResult, null, 2));
-                    
-                    if (geminiResult && geminiResult.actions) {
-                        // Filter out Gemini's actions if Jev handled them
-                        let finalGeminiActions = geminiResult.actions;
-                        if (tsClient) {
-                            const jevHandledIds = new Set(jevActions.map(a => a.id));
-                            const jevHandledRadioNames = new Set();
-                            for (const a of jevActions) {
-                                const el = domState.find(e => e.id === a.id);
-                                if (el && (el.type === 'radio' || el.role === 'radio') && el.name) {
-                                    jevHandledRadioNames.add(el.name);
-                                }
-                            }
+            fs.writeFileSync(path.join(__dirname, '..', 'debug_gemini.json'), JSON.stringify(llmResult, null, 2));
 
-                            finalGeminiActions = geminiResult.actions.filter(a => {
-                                if (jevHandledIds.has(a.id)) return false;
-                                const targetEl = domState.find(e => e.id === a.id);
-                                if (targetEl && (targetEl.type === 'radio' || targetEl.role === 'radio') && targetEl.name) {
-                                    if (jevHandledRadioNames.has(targetEl.name)) return false;
-                                }
-                                // For select elements, if Jev didn't handle it, we allow Gemini to try
-                                return true;
-                            });
-                        }
-                        result.actions = finalGeminiActions;
-                    }
-                    if (geminiResult && geminiResult.done) {
-                        result.done = true;
-                    }
-                } catch (e) {
-                    throw e; // Let the outer catch handle Gemini failure
-                }
-            }
+            let result = {
+                actions: (llmResult && llmResult.actions) ? llmResult.actions : [],
+                done: Boolean(llmResult && llmResult.done)
+            };
             
-            console.log("Final Merged Actions:", result.actions);
+            console.log("Actions:", result.actions);
             
             const currentActionsStr = JSON.stringify(result.actions);
             if (currentActionsStr === lastActionsStr && result.actions && result.actions.length > 0) {

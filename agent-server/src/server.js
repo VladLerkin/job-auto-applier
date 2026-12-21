@@ -114,7 +114,7 @@ app.post('/fill', async (req, res) => {
     currentStep = 0;
     resetInactivityTimer();
     
-    let { cvText, apiKey, typesafeApiKey, modelName, profileText, tabUrl, cvPdfBase64, cvPdfName, provider, localModelPath, agyModel } = req.body;
+    let { cvText, apiKey, modelName, profileText, tabUrl, cvPdfBase64, cvPdfName, provider, localModelPath, agyModel } = req.body;
     provider = provider || 'gemini';
     
     if (!cvText) {
@@ -201,7 +201,6 @@ app.post('/fill', async (req, res) => {
         const result = await fillForm(page, {
             cvText,
             apiKey,
-            typesafeApiKey,
             modelName,
             profileText,
             provider,

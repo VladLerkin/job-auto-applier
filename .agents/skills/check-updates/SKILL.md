@@ -31,7 +31,7 @@ description: Check for Node.js (npm) dependency updates in root and agent-server
    ```
    Do **not** run `npm audit fix --force` blindly; inspect any breaking change first.
 4. **Major version upgrades (manual review required):**
-   - Before bumping major versions (e.g., `express`, `dotenv`, `jsdom`, `pdfkit`, `@google/genai`, `@typesafe-ai/sdk`), review breaking changes against `agent-server/src/` and `agent-server/tests/`.
+   - Before bumping major versions (e.g., `express`, `dotenv`, `jsdom`, `pdfkit`, `@google/genai`), review breaking changes against `agent-server/src/` and `agent-server/tests/`.
    - Prefer explicit semver ranges (e.g., `^1.66.0`) over `"latest"` when pinning stable versions in `package.json`.
    - If `playwright` is upgraded, verify that Playwright tests still run cleanly (and run `npx playwright install chromium` inside `agent-server/` if the bundled Chromium revision changed).
 

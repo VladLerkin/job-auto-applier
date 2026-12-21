@@ -48,7 +48,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const localSettings = document.getElementById('local-settings');
   const localModelUrlInput = document.getElementById('local-model-url');
   const localModelFilenameInput = document.getElementById('local-model-filename');
-  const typesafeApiKeyInput = document.getElementById('typesafe-api-key');
 
   const apiKeyInput = document.getElementById('api-key');
   const modelNameInput = document.getElementById('model-name');
@@ -71,7 +70,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // ── Load saved settings on startup ─────────────────────────────────────────────
   async function loadSettings() {
-    const { apiKey, modelName, cv, profile, cvPdfName, aiProvider, agyModel, localModelUrl, localModelFilename, typesafeApiKey } = await chrome.storage.local.get(['apiKey', 'modelName', 'cv', 'profile', 'cvPdfName', 'aiProvider', 'agyModel', 'localModelUrl', 'localModelFilename', 'typesafeApiKey']);
+    const { apiKey, modelName, cv, profile, cvPdfName, aiProvider, agyModel, localModelUrl, localModelFilename } = await chrome.storage.local.get(['apiKey', 'modelName', 'cv', 'profile', 'cvPdfName', 'aiProvider', 'agyModel', 'localModelUrl', 'localModelFilename']);
     const migratedUpdates = {};
 
     if (aiProvider) {
@@ -93,7 +92,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (localModelUrl) localModelUrlInput.value = localModelUrl;
     if (localModelFilename) localModelFilenameInput.value = localModelFilename;
-    if (typesafeApiKey) typesafeApiKeyInput.value = typesafeApiKey;
     if (apiKey) apiKeyInput.value = apiKey;
     if (modelName) {
       const normalizedModelName = normalizeGeminiModel(modelName);
@@ -178,13 +176,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const agyModel = normalizeAgyModel(agyModelSelect.value);
     const localModelUrl = localModelUrlInput.value.trim();
     const localModelFilename = localModelFilenameInput.value.trim();
-    const typesafeApiKey = typesafeApiKeyInput.value.trim();
     const apiKey = apiKeyInput.value.trim();
     const modelName = modelNameInput.value.trim() || DEFAULT_GEMINI_MODEL;
     const profile = profileInput.value.trim();
     const cv = cvInput.value.trim();
 
-    chrome.storage.local.set({ apiKey, modelName, profile, cv, aiProvider, agyModel, localModelUrl, localModelFilename, typesafeApiKey }, () => {
+    chrome.storage.local.set({ apiKey, modelName, profile, cv, aiProvider, agyModel, localModelUrl, localModelFilename }, () => {
       const status = document.getElementById('save-status');
       status.classList.remove('hidden');
       setTimeout(() => {
@@ -971,7 +968,7 @@ ${rawText}`;
     errorMsg.classList.add('hidden');
     
     // Check if API key and CV exist
-    const { apiKey, modelName, cv, profile, cvPdfBase64, cvPdfName, aiProvider, agyModel, localModelFilename, typesafeApiKey } = await chrome.storage.local.get(['apiKey', 'modelName', 'cv', 'profile', 'cvPdfBase64', 'cvPdfName', 'aiProvider', 'agyModel', 'localModelFilename', 'typesafeApiKey']);
+    const { apiKey, modelName, cv, profile, cvPdfBase64, cvPdfName, aiProvider, agyModel, localModelFilename } = await chrome.storage.local.get(['apiKey', 'modelName', 'cv', 'profile', 'cvPdfBase64', 'cvPdfName', 'aiProvider', 'agyModel', 'localModelFilename']);
     if (!cv) {
       errorMsg.textContent = "Please paste your CV text in the Settings tab.";
       errorMsg.classList.remove('hidden');
@@ -1010,7 +1007,6 @@ ${rawText}`;
         body: JSON.stringify({
           cvText: cv,
           apiKey,
-          typesafeApiKey,
           modelName: currentModel,
           profileText: profile,
           tabUrl: tabUrl,

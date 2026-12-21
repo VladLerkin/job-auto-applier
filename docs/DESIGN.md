@@ -10,8 +10,8 @@
 │  (chrome-extension/) │  POST /fill, POST /stop             │  (agent-server/)     │
 │                      │  ←───────────────────────────────── │                      │
 │  • Popup UI          │  JSON response                      │  • Playwright        │
-│  • Settings mgmt     │                                     │  • TypeSafe AI (Jev) │
-│  • PDF parsing       │                                     │  • Gemini API        │
+│  • Settings mgmt     │                                     │  • Gemini / Agy /    │
+│  • PDF parsing       │                                     │    Local LLM         │
 └──────────────────────┘                                     └──────┬───────────────┘
                                                                     │
                                                          CDP (port 9222)
@@ -52,7 +52,6 @@ job-auto-applier/
 │   ├── src/                           # Application source code
 │   │   ├── server.js                  # Express app, routes (/fill, /stop), startup
 │   │   ├── gemini.js                  # Gemini API integration (askGemini, generateCoverLetterText)
-│   │   ├── jev.js                     # TypeSafe AI / Jev System One integration (initJev, askJev)
 │   │   ├── dom-extractor.js           # Browser-injectable DOM extraction function
 │   │   ├── form-filler.js             # 15-step agent loop, action execution, LLM prompt builder
 │   │   ├── file-handlers.js           # PDF upload, cover letter handling (text + PDF gen)
@@ -62,7 +61,6 @@ job-auto-applier/
 │       ├── test-chrome.js
 │       ├── test-extract.js
 │       ├── test-gemini.js
-│       ├── test-jev.js
 │       ├── test-jazzhr.js
 │       └── test-jazzhr-submit.js
 │
@@ -96,9 +94,8 @@ A local Express server that drives browser automation via Playwright.
 |--------|---------------|
 | `server.js` | Express app setup, CORS, JSON body parsing, `/fill` and `/stop` routes, inactivity auto-shutdown, startup orchestration |
 | `gemini.js` | Gemini API wrapper: `askGemini()` for JSON responses, `generateCoverLetterText()` for cover letters |
-| `jev.js` | TypeSafe AI SDK wrapper: `askJev()` for routing and processing binary/choice fields via System One |
 | `dom-extractor.js` | `extractDOM()` — injected into browser pages via `page.evaluate()`, traverses DOM including Shadow DOM, returns structured field descriptors |
-| `form-filler.js` | Core agent loop (10 steps max) implementing **Concurrent Hybrid Routing**: extracts DOM → delegates binary/choice fields to Jev (TypeSafe) AND complex fields to Gemini in parallel → executes Jev actions instantly upon completion → filters Jev-handled actions from Gemini results → executes remaining Gemini actions with near-zero artificial delays. |
+| `form-filler.js` | Core agent loop (10 steps max): extracts DOM → sends DOM state to the configured LLM (Gemini, Antigravity CLI, or local model) → executes returned actions with near-zero artificial delays. |
 | `file-handlers.js` | PDF resume upload, "Autofill from resume" detection, cover letter text area detection, cover letter PDF generation (pdfkit) |
 | `browser.js` | Chrome launch (platform-aware), CDP connection via Playwright |
 | `logger.js` | Simple `logToFile()` utility — appends timestamped messages to `agent.log` |
@@ -119,13 +116,9 @@ A local Express server that drives browser automation via Playwright.
    c. Handles cover letter (textarea or PDF upload)
 6. form-filler.js runs 10-step loop:
    a. dom-extractor.js extracts current DOM state
-   b. ROUTING (CONCURRENT): 
-      - Passes simple choice/binary fields to Jev System One
-      - Passes the entire domState to Gemini API (complex fields)
-   c. Executes Jev actions instantly as soon as the Jev promise resolves
-   d. Waits for Gemini to resolve, filters out Gemini's actions for Jev-handled fields to avoid conflicts
-   e. Executes remaining Gemini actions (fill, selectOption) with near-zero artificial delays for lightning-fast typing
-   f. Repeats until done or max steps reached
+   b. Passes the domState to the configured LLM (Gemini API, Antigravity CLI, or local model)
+   c. Executes returned actions (fill, click, selectOption, etc.) with near-zero artificial delays for lightning-fast typing
+   d. Repeats until done or max steps reached
 7. server.js returns JSON response to extension
 ```
 
