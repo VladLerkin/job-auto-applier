@@ -7,18 +7,53 @@ const { generateCoverLetterText } = require('./gemini');
 const { generateCoverLetterWithAgy } = require('./agy');
 
 /**
+ * Check whether a file input's enclosing container/form is visible on the page.
+ * Allows visually hidden <input type="file"> (display:none / sr-only / opacity:0)
+ * inside a visible custom upload button, while returning false when the file input
+ * lives inside a closed modal or hidden form section.
+ */
+async function isFileInputContainerVisible(locator) {
+    return await locator.evaluate((el) => {
+        const isHiddenStyle = (node) => {
+            if (!node || node.nodeType !== 1) return false;
+            if (node.hidden) return true;
+            const st = window.getComputedStyle(node);
+            return st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0;
+        };
+        const container = el.parentElement || (el.getRootNode && el.getRootNode().host) || null;
+        if (!container) return false;
+        let node = container;
+        while (node && node !== document.documentElement) {
+            if (isHiddenStyle(node)) return false;
+            node = node.parentElement || (node.getRootNode && node.getRootNode().host) || null;
+        }
+        const candidates = [el, el.closest && el.closest('label'), container, el.closest && el.closest('form')].filter(Boolean);
+        return candidates.some((c) => {
+            const r = c.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+        });
+    }).catch(() => false);
+}
+
+/**
  * Find a file input element by nearby sibling/ancestor label text.
  * Works for Ashby and similar patterns where <label> is a sibling to the
  * container that holds the hidden <input type="file">.
  */
-async function findLabelledFileInput(page, keywords) {
+async function findLabelledFileInput(page, keywords, { visibleOnly = false } = {}) {
     for (const frame of page.frames()) {
         // Strategy 1: CSS attribute-based matching (fast path)
         for (const kw of keywords) {
             for (const attr of ['name', 'id', 'aria-label', 'aria-describedby', 'aria-labelledby', 'data-label', 'data-testid']) {
                 const sel = `input[type="file"][${attr}*="${kw}" i]`;
-                const el = frame.locator(sel).first();
-                if (await el.count().catch(() => 0) > 0) return { frame, locator: el };
+                const els = frame.locator(sel);
+                const matchCount = await els.count().catch(() => 0);
+                for (let idx = 0; idx < matchCount; idx++) {
+                    const el = els.nth(idx);
+                    if (!visibleOnly || await isFileInputContainerVisible(el)) {
+                        return { frame, locator: el };
+                    }
+                }
             }
         }
 
@@ -27,6 +62,7 @@ async function findLabelledFileInput(page, keywords) {
         const count = await fileInputs.count().catch(() => 0);
         for (let i = 0; i < count; i++) {
             const input = fileInputs.nth(i);
+            if (visibleOnly && !(await isFileInputContainerVisible(input))) continue;
             const matched = await input.evaluate((el, kws) => {
                 // 1. Check direct label by ID
                 if (el.id) {
@@ -240,39 +276,133 @@ async function handleAutofillFromResume(page, tempPdfPath) {
 }
 
 /**
+ * Check whether an element is a safe in-page UI trigger (not a page-navigation link
+ * in a header/nav/footer that would navigate away from the application form).
+ */
+async function isSafeUploadTrigger(locator) {
+    return await locator.evaluate((el) => {
+        if (el.closest('header, nav, footer')) return false;
+        if (el.tagName === 'A') {
+            const href = (el.getAttribute('href') || '').trim();
+            if (href && href !== '#' && !href.toLowerCase().startsWith('javascript:')) {
+                return false;
+            }
+        }
+        return true;
+    }).catch(() => false);
+}
+
+/**
+ * Fallback for JS dropzones (e.g. Form.io / SourceFlow) that have no <input type="file">
+ * in the DOM and instead create a detached <input type="file"> when clicking "browse".
+ */
+async function tryFileChooserResumeUpload(page, tempPdfPath) {
+    const resumeRe = /(resume|cv|резюме)/i;
+    for (const frame of page.frames()) {
+        const candidates = frame.locator(
+            'a.browse, .fileSelector a, .fileSelector button, [class*="dropzone"] button, [class*="dropzone"] a'
+        );
+        const count = await candidates.count().catch(() => 0);
+        for (let i = 0; i < count; i++) {
+            const trigger = candidates.nth(i);
+            if (!(await trigger.isVisible().catch(() => false))) continue;
+            if (!(await isSafeUploadTrigger(trigger))) continue;
+
+            const isResumeContext = await trigger.evaluate((el, patternSrc) => {
+                const re = new RegExp(patternSrc, 'i');
+                let node = el;
+                for (let d = 0; d < 6 && node && node.tagName !== 'BODY'; d++) {
+                    const cls = (node.className && typeof node.className === 'string') ? node.className : '';
+                    const aria = node.getAttribute ? (node.getAttribute('aria-label') || '') : '';
+                    const txt = (node.innerText || '').trim();
+                    if (re.test(cls) || re.test(aria) || (txt.length < 300 && re.test(txt))) {
+                        return true;
+                    }
+                    if (node.tagName === 'FORM') break;
+                    node = node.parentElement;
+                }
+                return false;
+            }, resumeRe.source).catch(() => false);
+
+            if (!isResumeContext) continue;
+
+            try {
+                const chooserPromise = page.waitForEvent('filechooser', { timeout: 3000 });
+                await trigger.click({ timeout: 2000 });
+                const fileChooser = await chooserPromise;
+                await fileChooser.setFiles(tempPdfPath);
+                await page.waitForTimeout(2000);
+                logToFile('✅ PDF resume uploaded via filechooser (JS dropzone)');
+                return true;
+            } catch (_) {
+                // Click did not open a filechooser; try next candidate
+            }
+        }
+    }
+    return false;
+}
+
+/**
  * Auto-upload PDF resume to the resume/CV file input.
  */
 async function handleResumeUpload(page, tempPdfPath) {
     try {
         logToFile('Attempting to auto-upload PDF resume...');
 
-        // Try to click "Attach" or "Upload" buttons to make the file input visible and activate UI logic
+        // Try to click in-page "Attach" or "Upload" buttons to reveal a hidden file input,
+        // skipping navigation links (e.g. <a href="/candidates/upload-your-resume">Upload Resume</a>)
+        // that would navigate away from the job application page.
         for (const frame of page.frames()) {
             const attachBtns = frame.locator('a, button, [role="button"]').filter({ hasText: /(attach|upload|choose).*resume/i });
             const count = await attachBtns.count().catch(() => 0);
             for (let i = 0; i < count; i++) {
                 const btn = attachBtns.nth(i);
-                if (await btn.isVisible().catch(() => false)) {
+                if (await btn.isVisible().catch(() => false) && await isSafeUploadTrigger(btn)) {
                     await btn.click({ force: true, timeout: 1000 }).catch(() => {});
                     await page.waitForTimeout(500);
                 }
             }
         }
 
-        const resumeInput = await findLabelledFileInput(page, ['resume', 'cv']);
+        const resumeInput = await findLabelledFileInput(page, ['resume', 'cv', 'резюме'], { visibleOnly: true });
         if (resumeInput) {
             await resumeInput.locator.setInputFiles(tempPdfPath);
             await page.waitForTimeout(2000);
             logToFile('✅ PDF resume uploaded to labelled resume input');
             return true;
-        } else {
-            logToFile('⚠️ No labelled resume/CV input found on this page. Skipping auto-upload.');
-            return false;
         }
+
+        // Fallback: JS-created detached file inputs (e.g. Form.io / SourceFlow dropzone "browse")
+        if (await tryFileChooserResumeUpload(page, tempPdfPath)) {
+            return true;
+        }
+
+        logToFile('⚠️ No labelled resume/CV input found on this page. Skipping auto-upload.');
+        return false;
     } catch (e) {
         logToFile(`⚠️ PDF resume upload failed: ${e.message}`);
         return false;
     }
+}
+
+/**
+ * Check whether a visible labelled resume file input currently has a file attached
+ * (either directly in el.files or reflected by the filename in the enclosing form/container
+ * for AJAX uploaders that clear input.value after XHR upload).
+ */
+async function isResumeInputAttached(page, tempPdfPath) {
+    const resumeInput = await findLabelledFileInput(page, ['resume', 'cv', 'резюме'], { visibleOnly: true });
+    if (!resumeInput) return true;
+    const fileName = tempPdfPath ? path.basename(tempPdfPath).toLowerCase() : '';
+    return await resumeInput.locator.evaluate((el, expectedName) => {
+        if (el.files && el.files.length > 0) return true;
+        if (expectedName) {
+            const scope = el.closest('form') || el.parentElement || document.body;
+            const text = (scope && (scope.innerText || scope.textContent) || '').toLowerCase();
+            if (text.includes(expectedName)) return true;
+        }
+        return false;
+    }, fileName).catch(() => false);
 }
 
 /**
@@ -373,6 +503,8 @@ async function handleCoverLetter(page, cvText, profileText, apiKey, modelName, p
 }
 
 module.exports = {
+    isFileInputContainerVisible,
+    isResumeInputAttached,
     findLabelledFileInput,
     findCoverLetterTextArea,
     generateCoverLetterPdf,

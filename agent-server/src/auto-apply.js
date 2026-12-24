@@ -1,5 +1,5 @@
 const { logToFile } = require('./logger');
-const { handleAutofillFromResume, handleResumeUpload, handleCoverLetter } = require('./file-handlers');
+const { handleAutofillFromResume, handleResumeUpload, handleCoverLetter, isResumeInputAttached } = require('./file-handlers');
 const { fillForm } = require('./form-filler');
 const { detectEmailApplication, generateEmailDraft, openGmailDraft } = require('./email-handler');
 
@@ -18,12 +18,14 @@ const CLOSED_VACANCY_PATTERNS = [
     /vacancy\s+(is\s+|was\s+|has\s+been\s+)?(already\s+)?(archived|closed|expired|no longer\s+(available|open|present|active))/i,
     /archived\s+vacancy/i,
     /(job|position|role|posting|opening|application)\s+(is\s+|was\s+|has\s+been\s+)?(already\s+)?(archived|closed|expired|filled|removed|no longer\s+(available|open|present|active|accepting))/i,
-    /no longer accepting applications/i,
-    /not accepting applications/i,
+    /(?:not\s+(?:currently\s+|actively\s+)?|currently\s+not\s+|no\s+longer\s+)(?:accepting|taking)\s+applications/i,
+    /applications\s+(?:are\s+)?(?:now\s+)?closed/i,
     /this\s+(job|position|role|vacancy)\s+(was\s+|is\s+|has\s+)?(already\s+)?(expired|closed|archived|been filled|been archived|been removed)/i,
     /already\s+archived/i,
     /sorry,?\s+we\s+couldn'?t\s+find\s+(that|this)\s+job/i,
     /the\s+job\s+you\s+are\s+looking\s+for\s+is\s+no\s+longer/i,
+    /employer'?s\s+site\s+no\s+longer\s+shows\s+this\s+(job|vacancy|position|role)/i,
+    /сайт\s+работодателя\s+перестал\s+показывать\s+эту\s+вакансию/i,
     /вакансия\s+(уже\s+)?(была\s+)?(в\s+архиве|архивирована|закрыта|удалена|недоступна|неактивна)/i
 ];
 
@@ -34,7 +36,28 @@ const CLOSED_VACANCY_PATTERNS = [
 async function detectClosedJobPosting(page) {
     for (const frame of page.frames()) {
         try {
-            const hasResumeUpload = await frame.evaluate(() => Boolean(document.querySelector('input[type="file"]')));
+            const hasResumeUpload = await frame.evaluate(() => {
+                const isHiddenStyle = (node) => {
+                    if (!node || node.nodeType !== 1) return false;
+                    if (node.hidden) return true;
+                    const st = window.getComputedStyle(node);
+                    return st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0;
+                };
+                return Array.from(document.querySelectorAll('input[type="file"]')).some(el => {
+                    const container = el.parentElement || (el.getRootNode && el.getRootNode().host) || null;
+                    if (!container) return false;
+                    let node = container;
+                    while (node && node !== document.documentElement) {
+                        if (isHiddenStyle(node)) return false;
+                        node = node.parentElement || (node.getRootNode && node.getRootNode().host) || null;
+                    }
+                    const candidates = [el, el.closest && el.closest('label'), container, el.closest && el.closest('form')].filter(Boolean);
+                    return candidates.some(c => {
+                        const r = c.getBoundingClientRect();
+                        return r.width > 0 && r.height > 0;
+                    });
+                });
+            });
             if (hasResumeUpload) return { isClosed: false, reason: null };
         } catch (e) {}
     }
@@ -66,13 +89,41 @@ async function hasVisibleApplicationForm(page) {
     for (const frame of page.frames()) {
         try {
             const hasForm = await frame.evaluate(() => {
-                if (document.querySelector('input[type="file"]')) return true;
+                const isHiddenStyle = (node) => {
+                    if (!node || node.nodeType !== 1) return false;
+                    if (node.hidden) return true;
+                    const st = window.getComputedStyle(node);
+                    return st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0;
+                };
+                const hasVisibleFileInput = Array.from(document.querySelectorAll('input[type="file"]')).some(el => {
+                    const container = el.parentElement || (el.getRootNode && el.getRootNode().host) || null;
+                    if (!container) return false;
+                    let node = container;
+                    while (node && node !== document.documentElement) {
+                        if (isHiddenStyle(node)) return false;
+                        node = node.parentElement || (node.getRootNode && node.getRootNode().host) || null;
+                    }
+                    const candidates = [el, el.closest && el.closest('label'), container, el.closest && el.closest('form')].filter(Boolean);
+                    return candidates.some(c => {
+                        const r = c.getBoundingClientRect();
+                        return r.width > 0 && r.height > 0;
+                    });
+                });
+                if (hasVisibleFileInput) return true;
                 const inputs = Array.from(document.querySelectorAll('input, textarea, select')).filter(el => {
                     const t = (el.type || '').toLowerCase();
                     if (t === 'hidden' || t === 'submit' || t === 'button' || t === 'search') return false;
+                    let node = el;
+                    while (node && node !== document.documentElement) {
+                        if (isHiddenStyle(node)) return false;
+                        node = node.parentElement;
+                    }
                     const r = el.getBoundingClientRect();
                     return r.width > 0 && r.height > 0;
                 });
+                // A login/signup gate (has visible password field and no file upload) is NOT an application form
+                const hasVisiblePassword = inputs.some(el => (el.type || '').toLowerCase() === 'password');
+                if (hasVisiblePassword) return false;
                 return inputs.length >= 3;
             });
             if (hasForm) return true;
@@ -81,99 +132,210 @@ async function hasVisibleApplicationForm(page) {
     return false;
 }
 
+const SHOW_CONTACTS_RE = /^\s*(show\s+contacts?|показать\s+контакты|контакты|reveal\s+contacts?|get\s+contacts?)\s*$/i;
+const APPLY_CTA_RE = /^\s*(apply(\s+(now|here|externally|manually|with\s+email|as\s+guest|without\s+(an?\s+)?account|on\s+.+|at\s+.+|via\s+.+|for\s+this\s+(job|role|position)|to\s+this\s+(job|role|position)))?|continue\s+(without\s+(an?\s+)?account|as\s+guest)|i'?m\s+interested|i\s+am\s+interested|start\s+application|go\s+to\s+(job|vacancy|application)|откликнуться(\s+на\s+вакансию)?|отправить\s+резюме|подать\s+заявку|перейти\s+к\s+вакансии)\s*$/i;
+const OPEN_MODAL_SELECTOR = '.mfp-content, [role="dialog"], [aria-modal="true"], .modal.show, .modal--open';
+
+/**
+ * Find the first visible button/link matching a text regex.
+ * Prioritizes elements inside an open modal/dialog so covered background CTAs are not clicked.
+ */
+async function findVisibleMatchingLocator(page, regex) {
+    // 1. If a visible modal/dialog is open, search inside it first
+    const modals = page.locator(OPEN_MODAL_SELECTOR);
+    const modalCount = await modals.count().catch(() => 0);
+    for (let m = 0; m < Math.min(modalCount, 5); m++) {
+        const modal = modals.nth(m);
+        if (!(await modal.isVisible().catch(() => false))) continue;
+        const modalCandidates = modal.locator('button, a, [role="button"]').filter({ hasText: regex });
+        const mc = await modalCandidates.count().catch(() => 0);
+        for (let i = 0; i < Math.min(mc, 10); i++) {
+            const loc = modalCandidates.nth(i);
+            if (await loc.isVisible().catch(() => false)) {
+                return loc;
+            }
+        }
+    }
+
+    // 2. Otherwise search the full page
+    const candidates = page.locator('button, a, [role="button"]').filter({ hasText: regex });
+    const count = await candidates.count().catch(() => 0);
+    for (let i = 0; i < Math.min(count, 10); i++) {
+        const loc = candidates.nth(i);
+        if (await loc.isVisible().catch(() => false)) {
+            return loc;
+        }
+    }
+    return null;
+}
+
+/**
+ * Wait briefly for an SPA/SSR page to hydrate actionable content (form inputs, Show contacts / Apply CTA,
+ * or closed-vacancy notice), returning early instead of sleeping the full timeout on fast pages like Hirify.
+ */
+async function waitForPageReady(page, maxWaitMs = 2500) {
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+        try {
+            const ready = await page.evaluate(() => {
+                const bodyText = (document.body?.innerText || '').trim();
+                if (!bodyText) return false;
+                if (document.querySelector('input[type="file"]')) return true;
+                const btns = document.querySelectorAll('button, a, [role="button"]');
+                for (const el of btns) {
+                    const r = el.getBoundingClientRect();
+                    if (r.width <= 0 || r.height <= 0) continue;
+                    const txt = (el.innerText || el.textContent || '').trim();
+                    if (/^(show\s+contacts?|показать\s+контакты|контакты|reveal\s+contacts?|get\s+contacts?|apply(\s+(now|here|for\s+this\s+job))?|откликнуться|отправить\s+резюме)$/i.test(txt)) {
+                        return true;
+                    }
+                }
+                return false;
+            });
+            if (ready) {
+                // Short settle for Vue/React click handlers to finish binding
+                await page.waitForTimeout(300);
+                return;
+            }
+        } catch (e) {}
+        await page.waitForTimeout(150);
+    }
+}
+
 /**
  * Click a locator and follow a newly opened popup tab if the click opens one.
  */
 async function clickAndFollowTab(page, locator) {
     const context = page.context();
-    const popupPromise = context.waitForEvent('page', { timeout: 3500 }).catch(() => null);
-    await locator.click({ timeout: 5000 });
+    const popupPromise = context.waitForEvent('page', { timeout: 2500 }).catch(() => null);
+    try {
+        await locator.click({ timeout: 5000 });
+    } catch (err) {
+        logToFile(`⚠️ Intermediate CTA click skipped (${err.message.split('\n')[0]})`);
+        return { page, clicked: false };
+    }
     const newPage = await popupPromise;
     if (newPage) {
         await newPage.bringToFront().catch(() => {});
         await newPage.waitForLoadState('domcontentloaded', { timeout: 20000 }).catch(() => {});
-        await newPage.waitForTimeout(2000);
-        return newPage;
+        await waitForPageReady(newPage, 2000);
+        return { page: newPage, clicked: true };
     }
-    await page.waitForTimeout(2000);
-    return page;
+    await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(600);
+    return { page, clicked: true };
+}
+
+/**
+ * Collect visible external/apply links on the page so we can diff newly revealed links
+ * after clicking "Show contacts" (e.g. on Hirify).
+ */
+async function getVisibleLinks(page) {
+    return page.evaluate(() => {
+        return Array.from(document.querySelectorAll('a[href]'))
+            .filter(a => {
+                const r = a.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            })
+            .map(a => ({
+                href: a.href || '',
+                text: (a.innerText || a.textContent || '').trim()
+            }));
+    }).catch(() => []);
+}
+
+/**
+ * Pick the best external apply link from visible links, prioritizing links that newly appeared
+ * after clicking "Show contacts".
+ */
+function pickRevealedApplyLink(links, origin, beforeHrefs) {
+    const atsPattern = /(greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|smartrecruiters\.com|myworkdayjobs\.com|bamboohr\.com|recruitee\.com|breezy\.hr|jazzhr|icims\.com|jobs\.|careers\.|\/jobs?\/|\/careers?\/|\/search-jobs\/|\/vacanc|\/apply)/i;
+    const skipPattern = /(mailto:|tel:|t\.me|telegram|twitter\.com|x\.com|facebook\.com|instagram\.com|youtube\.com|privacy|terms|cookie|claude\.ai|chatgpt\.com|perplexity\.ai|productradar\.ru|linkedin\.com\/company\/hirify)/i;
+
+    const candidates = links.filter(l => {
+        if (!l.href || !l.href.startsWith('http') || skipPattern.test(l.href)) return false;
+        if (origin && l.href.startsWith(origin) && !/apply|отклик/i.test(l.text)) return false;
+        return true;
+    });
+
+    // 1. Newly appeared external link after clicking "Show contacts" (highest priority)
+    const newLinks = candidates.filter(l => !beforeHrefs.has(l.href));
+    if (newLinks.length > 0) {
+        const atsNew = newLinks.find(l => atsPattern.test(l.href) || /apply|отклик|ваканс/i.test(l.text));
+        return (atsNew || newLinks[0]).href;
+    }
+
+    // 2. Fallback: any visible known ATS or explicit apply link
+    const atsExisting = candidates.find(l => atsPattern.test(l.href) || /apply|отклик|ваканс/i.test(l.text));
+    return atsExisting ? atsExisting.href : null;
 }
 
 /**
  * Navigate through intermediate landing pages before filling:
  * - Hirify / job-board "Show contacts" buttons -> revealed external apply link (or email)
  * - Job description pages with "Apply" / "Apply now" / "Apply for this job" buttons
- * Follows new tabs automatically (up to 2 hops).
+ * Follows new tabs automatically (up to 3 hops).
  */
 async function navigateToApplicationForm(page) {
     let activePage = page;
 
-    for (let hop = 0; hop < 3; hop++) {
+    for (let hop = 0; hop < 5; hop++) {
         if (await hasVisibleApplicationForm(activePage)) {
             return activePage;
         }
 
-        // Step A: Reveal hidden contacts (e.g. Hirify "Show contacts" / "Показать контакты")
-        const showContactsBtn = activePage
-            .locator('button, a, [role="button"]')
-            .filter({ hasText: /^(show\s+contacts?|показать\s+контакты|reveal\s+contacts?|get\s+contacts?)$/i })
-            .first();
+        // Step A: Reveal hidden contacts (e.g. Hirify "Show contacts" / "Контакты" / "Показать контакты")
+        const showContactsBtn = await findVisibleMatchingLocator(activePage, SHOW_CONTACTS_RE);
 
-        if (await showContactsBtn.count().catch(() => 0) > 0 && await showContactsBtn.isVisible().catch(() => false)) {
+        if (showContactsBtn) {
             logToFile('🔎 Found "Show contacts" button — clicking to reveal apply link/contacts...');
-            await showContactsBtn.click({ timeout: 5000 }).catch(() => {});
-            await activePage.waitForTimeout(1800);
-
-            // After revealing contacts, look for a revealed external apply URL (non-mailto)
             const currentOrigin = (() => {
                 try { return new URL(activePage.url()).origin; } catch { return ''; }
             })();
-            const revealedLinkHref = await activePage.evaluate((origin) => {
-                const links = Array.from(document.querySelectorAll('a[href]')).filter(a => {
-                    const r = a.getBoundingClientRect();
-                    return r.width > 0 && r.height > 0;
-                });
-                const atsPattern = /(greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|smartrecruiters\.com|myworkdayjobs\.com|bamboohr\.com|recruitee\.com|breezy\.hr|jazzhr|icims\.com|jobs\.|careers\.|apply)/i;
-                const skipPattern = /(mailto:|tel:|t\.me|telegram|twitter\.com|x\.com|facebook\.com|instagram\.com|youtube\.com|privacy|terms|cookie)/i;
+            const linksBefore = new Set((await getVisibleLinks(activePage)).map(l => l.href));
 
-                // Prioritize known ATS or explicit apply links
-                for (const a of links) {
-                    const href = a.href || '';
-                    if (!href.startsWith('http') || skipPattern.test(href)) continue;
-                    if (origin && href.startsWith(origin) && !/apply/i.test(a.innerText || '')) continue;
-                    if (atsPattern.test(href) || /apply|отклик|ваканс/i.test(a.innerText || '')) {
-                        return href;
-                    }
-                }
-                return null;
-            }, currentOrigin).catch(() => null);
+            await showContactsBtn.click({ timeout: 5000 }).catch(() => {});
+
+            // Poll rapidly (up to 2.5s) until contacts/apply link/mailto/Apply CTA appears
+            let revealedLinkHref = null;
+            const revealDeadline = Date.now() + 2500;
+            while (Date.now() < revealDeadline) {
+                await activePage.waitForTimeout(150);
+                const linksNow = await getVisibleLinks(activePage);
+                revealedLinkHref = pickRevealedApplyLink(linksNow, currentOrigin, linksBefore);
+                if (revealedLinkHref) break;
+
+                // Stop polling early if a new mailto: link or Apply CTA button appeared
+                const hasNewMailto = linksNow.some(l => l.href.startsWith('mailto:') && !linksBefore.has(l.href));
+                if (hasNewMailto) break;
+                const ctaNow = await findVisibleMatchingLocator(activePage, APPLY_CTA_RE);
+                if (ctaNow) break;
+            }
 
             if (revealedLinkHref) {
                 logToFile(`🔗 Following revealed apply link: ${revealedLinkHref}`);
                 const linkLocator = activePage.locator(`a[href="${revealedLinkHref.replace(/"/g, '\\"')}"]`).first();
-                if (await linkLocator.count().catch(() => 0) > 0) {
-                    activePage = await clickAndFollowTab(activePage, linkLocator);
+                if (await linkLocator.count().catch(() => 0) > 0 && await linkLocator.isVisible().catch(() => false)) {
+                    const res = await clickAndFollowTab(activePage, linkLocator);
+                    activePage = res.page;
                 } else {
                     await activePage.goto(revealedLinkHref, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
-                    await activePage.waitForTimeout(2000);
+                    await waitForPageReady(activePage, 2000);
                 }
                 continue;
             }
             // Otherwise fall through to Step B in case contacts revealed an Apply button
         }
 
-        // Step B: Generic job description page -> "Apply" / "Apply now" / "Apply on ..." (FreeHire) / "I'm interested" (Zoho Recruit) CTA
-        const applyCta = activePage
-            .locator('button, a, [role="button"]')
-            .filter({
-                hasText: /^(apply(\s+(now|here|externally|on\s+.+|at\s+.+|via\s+.+|for\s+this\s+(job|role|position)|to\s+this\s+(job|role|position)))?|i'?m\s+interested|i\s+am\s+interested|start\s+application|go\s+to\s+(job|vacancy|application)|откликнуться|перейти\s+к\s+вакансии)$/i
-            })
-            .first();
+        // Step B: Generic job description / modal / guest-login CTAs
+        const applyCta = await findVisibleMatchingLocator(activePage, APPLY_CTA_RE);
 
-        if (await applyCta.count().catch(() => 0) > 0 && await applyCta.isVisible().catch(() => false)) {
+        if (applyCta) {
             const ctaText = (await applyCta.innerText().catch(() => '')).trim();
             logToFile(`👉 Clicking intermediate CTA "${ctaText}" to open application form...`);
-            activePage = await clickAndFollowTab(activePage, applyCta);
+            const res = await clickAndFollowTab(activePage, applyCta);
+            activePage = res.page;
+            if (!res.clicked) break;
             continue;
         }
 
@@ -605,8 +767,12 @@ async function runAutoApply(page, options) {
         }
 
         // If resume wasn't uploaded before fillForm (e.g. fillForm navigated in the SAME tab from job description
-        // to the application form, like Cornerstone/csod.com), retry PDF upload now that the form is visible!
-        if (tempPdfPath && !resumeUploaded) {
+        // to the application form, like Cornerstone/csod.com) OR if a modal opened during fillForm called form.reset()
+        // and cleared the file input (e.g. Optimacros popup), upload/re-upload the PDF now that the form is visible!
+        if (tempPdfPath && (!resumeUploaded || !(await isResumeInputAttached(page, tempPdfPath)))) {
+            if (resumeUploaded) {
+                logToFile('🔁 Resume file input is empty after form actions (e.g. modal form reset) — re-uploading PDF...');
+            }
             resumeUploaded = Boolean(await handleResumeUpload(page, tempPdfPath));
         }
 
@@ -634,6 +800,23 @@ async function runAutoApply(page, options) {
         }
 
         allActions.push(...(result.allActions || []));
+
+        // If the agent took no actions (e.g. SPA hydrated a closed-job banner late), re-check closed status
+        if (allActions.length === 0) {
+            const lateClosed = await detectClosedJobPosting(page);
+            if (lateClosed.isClosed) {
+                logToFile(`🚫 Vacancy closed/archived detected after fillForm: "${lateClosed.reason}" on ${page.url()}`);
+                return {
+                    success: true,
+                    status: 'closed',
+                    readyForReview: false,
+                    closedReason: lateClosed.reason,
+                    passes: passesRun,
+                    pageUrl: page.url(),
+                    message: `🚫 Vacancy is closed/archived ("${lateClosed.reason}").`
+                };
+            }
+        }
 
         // Inspect readiness after this pass
         await page.waitForTimeout(1000);
@@ -715,6 +898,8 @@ async function runAutoApply(page, options) {
 module.exports = {
     hasVisibleApplicationForm,
     detectClosedJobPosting,
+    waitForPageReady,
+    pickRevealedApplyLink,
     navigateToApplicationForm,
     inspectFormReadiness,
     attemptAutoSubmit,

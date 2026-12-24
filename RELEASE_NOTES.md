@@ -1,5 +1,14 @@
 # Release Notes
 
+## v1.3.37
+**Release Date:** December 25, 2026
+
+### Features & Improvements
+- **Faster & Reliable Hirify Navigation (`agent-server/src/auto-apply.js`, `agent-server/src/server.js`):** Fixed `Show contacts` / `Контакты` button matching when trailing whitespace precedes an inline `<svg>` icon, added before/after link diffing (`pickRevealedApplyLink`) to follow newly revealed external employer links while ignoring Hirify footer links, and replaced fixed page sleeps with fast polling (`waitForPageReady`), cutting Hirify initial wait from ~2.5s to ~0.3s.
+- **Modal CTA & Guest-Apply Navigation (`agent-server/src/auto-apply.js`):** Prioritized buttons inside open modals/dialogs (`.mfp-content`, `[role="dialog"]`, `[aria-modal="true"]`, `.modal.show`) so covered background CTAs aren't clicked, added `Apply with Email` / `Apply manually` and `Continue without an Account` / `Continue as Guest` CTA support (up to 5 hops), treated password-gated login walls as non-forms so guest-apply links are clicked automatically, and guarded `clickAndFollowTab()` against pointer-interception errors.
+- **JS Dropzone & Hidden Modal File-Input Handling (`agent-server/src/file-handlers.js`, `agent-server/src/auto-apply.js`):** Added `isFileInputContainerVisible()` so hidden modal `<input type="file">` elements do not block closed-vacancy detection or intermediate CTA clicks (e.g., `Отправить резюме`), added automatic PDF re-upload when a modal resets its form on open (`isResumeInputAttached`), added a `filechooser` fallback (`tryFileChooserResumeUpload`) with safe trigger checks for Form.io / SourceFlow dropzones, and added Hirify's "employer's site no longer shows this job" closed-vacancy pattern.
+- **Unit Test Coverage (`agent-server/tests/unit/auto-apply.test.js`, `agent-server/tests/unit/file-handlers.test.js`):** Added tests for Hirify `Show contacts` / `Контакты` buttons with `<svg>` icons, revealed link diffing, Eliassen-style modal `Apply with Email` → `Continue without an Account` flows, hidden modal file inputs, and JS dropzone `filechooser` uploads.
+
 ## v1.3.36
 **Release Date:** December 24, 2026
 

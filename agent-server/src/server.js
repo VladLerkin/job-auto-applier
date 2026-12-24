@@ -10,7 +10,7 @@ const { connectToBrowser, startDedicatedBrowser } = require('./browser');
 const { handleAutofillFromResume, handleResumeUpload, handleCoverLetter } = require('./file-handlers');
 const { fillForm } = require('./form-filler');
 const { detectEmailApplication, generateEmailDraft, openGmailDraft } = require('./email-handler');
-const { runAutoApply } = require('./auto-apply');
+const { runAutoApply, waitForPageReady } = require('./auto-apply');
 
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
@@ -323,7 +323,7 @@ app.post('/apply', async (req, res) => {
         } catch (navErr) {
             logToFile(`⚠️ Navigation warning for ${url}: ${navErr.message}`);
         }
-        await page.waitForTimeout(2500);
+        await waitForPageReady(page, 2500);
 
         const applyResult = await runAutoApply(page, {
             cvText,

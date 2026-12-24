@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const { inspectFormReadiness, attemptAutoSubmit, navigateToApplicationForm, detectClosedJobPosting } = require('../../src/auto-apply');
+const { inspectFormReadiness, attemptAutoSubmit, navigateToApplicationForm, detectClosedJobPosting, pickRevealedApplyLink } = require('../../src/auto-apply');
 
 test('auto-apply inspectFormReadiness & attemptAutoSubmit', async (t) => {
     const browser = await chromium.launch({ headless: true });
@@ -114,6 +114,143 @@ test('auto-apply inspectFormReadiness & attemptAutoSubmit', async (t) => {
         `);
         const closed2 = await detectClosedJobPosting(page);
         assert.equal(closed2.isClosed, true);
+
+        await page.setContent(`
+            <div>
+                <h2>Senior Software Engineer</h2>
+                <p>Not currently accepting applications</p>
+            </div>
+        `);
+        const closed3 = await detectClosedJobPosting(page);
+        assert.equal(closed3.isClosed, true);
+        assert.match(closed3.reason, /not currently accepting applications/i);
+
+        await page.setContent(`
+            <div>
+                <button>The employer's site no longer shows this job, we're checking again</button>
+            </div>
+        `);
+        const closed4 = await detectClosedJobPosting(page);
+        assert.equal(closed4.isClosed, true);
+        assert.match(closed4.reason, /employer's site no longer shows this job/i);
+        await page.close();
+    });
+
+    await t.test('navigateToApplicationForm ignores hidden modal file input and clicks Отправить резюме', async () => {
+        const page = await browser.newPage();
+        await page.setContent(`
+            <style>
+                .modal-popup { display: none; }
+                .modal-popup.modal-popup--open { display: block; }
+                .file-input { display: none; }
+            </style>
+            <a href="#career-vacancy-form-popup" id="open-modal" onclick="
+                event.preventDefault();
+                const m = document.getElementById('career-vacancy-form-popup');
+                m.classList.add('modal-popup--open');
+                m.querySelector('form').reset();
+            ">Отправить резюме</a>
+            <div id="career-vacancy-form-popup" class="modal-popup" role="dialog">
+                <form>
+                    <input name="name" required />
+                    <label>
+                        <span>Прикрепить файл</span>
+                        <input type="file" name="resume-file" class="file-input" />
+                    </label>
+                </form>
+            </div>
+        `);
+
+        await navigateToApplicationForm(page);
+        const modalVisible = await page.locator('#career-vacancy-form-popup').isVisible();
+        assert.equal(modalVisible, true, 'Should click Отправить резюме to open hidden modal even though a hidden file input exists in DOM');
+        await page.close();
+    });
+
+    await t.test('navigateToApplicationForm matches Hirify Show contacts / Контакты buttons with trailing space + SVG icon', async () => {
+        const page = await browser.newPage();
+        await page.setContent(`
+            <div>
+                <button style="display:none">Show contacts </button>
+                <button id="hirify-en" onclick="
+                    document.getElementById('revealed').innerHTML = '<form><input name=a><input name=b><input name=c></form>';
+                    this.style.display = 'none';
+                ">Show contacts <svg width="20" height="20"></svg></button>
+                <div id="revealed"></div>
+            </div>
+        `);
+
+        await navigateToApplicationForm(page);
+        assert.equal(await page.locator('#revealed form').isVisible(), true, 'Should match visible "Show contacts " with trailing space and SVG');
+
+        await page.setContent(`
+            <div>
+                <button id="hirify-ru" onclick="
+                    document.getElementById('revealed-ru').innerHTML = '<form><input name=a><input name=b><input name=c></form>';
+                    this.style.display = 'none';
+                ">Контакты <svg width="20" height="20"></svg></button>
+                <div id="revealed-ru"></div>
+            </div>
+        `);
+
+        await navigateToApplicationForm(page);
+        assert.equal(await page.locator('#revealed-ru form').isVisible(), true, 'Should match Russian "Контакты " button with trailing space and SVG');
+        await page.close();
+    });
+
+    await t.test('pickRevealedApplyLink picks newly revealed custom employer URL and ignores Hirify footer links', () => {
+        const before = new Set([
+            'https://claude.ai/new?q=hirify',
+            'https://chatgpt.com/?q=hirify',
+            'https://productradar.ru/product/hirify',
+            'https://www.linkedin.com/company/hirify-me/',
+            'https://hirify.me/jobs'
+        ]);
+        const linksNow = [
+            { href: 'https://claude.ai/new?q=hirify', text: 'Claude' },
+            { href: 'https://chatgpt.com/?q=hirify', text: 'ChatGPT' },
+            { href: 'https://productradar.ru/product/hirify', text: '' },
+            { href: 'https://www.linkedin.com/company/hirify-me/', text: '' },
+            { href: 'https://hirify.me/jobs', text: 'Jobs' },
+            { href: 'https://www.fueltalent.com/search-jobs/sr-full-stack-engineer-product-5787', text: 'fueltalent.com' }
+        ];
+        const picked = pickRevealedApplyLink(linksNow, 'https://hirify.me', before);
+        assert.equal(picked, 'https://www.fueltalent.com/search-jobs/sr-full-stack-engineer-product-5787');
+    });
+
+    await t.test('navigateToApplicationForm clicks Apply inside open modal (Apply with Email) and Continue without an Account', async () => {
+        const page = await browser.newPage();
+        await page.setContent(`
+            <div id="job-page">
+                <a role="button" id="bg-apply" onclick="
+                    document.getElementById('modal').style.display = 'block';
+                ">Apply</a>
+                <div id="modal" class="mfp-content" style="display:none; position:fixed; inset:0; background:#fff; z-index:99;">
+                    <a role="button" id="email-apply" onclick="
+                        document.getElementById('job-page').style.display = 'none';
+                        document.getElementById('login-page').style.display = 'block';
+                    ">Apply with Email</a>
+                    <a role="button">Apply with LinkedIn</a>
+                </div>
+            </div>
+            <div id="login-page" style="display:none;">
+                <input type="text" name="name" />
+                <input type="email" name="email" />
+                <input type="password" name="password" />
+                <a role="button" id="guest-btn" onclick="
+                    document.getElementById('login-page').style.display = 'none';
+                    document.getElementById('app-form').style.display = 'block';
+                ">Continue without an Account</a>
+            </div>
+            <form id="app-form" style="display:none;">
+                <input type="text" name="first_name" />
+                <input type="text" name="last_name" />
+                <input type="email" name="email" />
+            </form>
+        `);
+
+        await navigateToApplicationForm(page);
+        assert.equal(await page.locator('#app-form').isVisible(), true, 'Should reach application form via modal Apply with Email -> Continue without an Account');
         await page.close();
     });
 });
