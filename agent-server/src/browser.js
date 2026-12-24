@@ -1,12 +1,32 @@
+const http = require('http');
 const path = require('path');
 const os = require('os');
 const { logToFile } = require('./logger');
 
+function isCdpReady(port = 9222) {
+    return new Promise((resolve) => {
+        const req = http.get(`http://127.0.0.1:${port}/json/version`, { timeout: 1000 }, (res) => {
+            res.resume();
+            resolve(res.statusCode === 200);
+        });
+        req.on('error', () => resolve(false));
+        req.on('timeout', () => {
+            req.destroy();
+            resolve(false);
+        });
+    });
+}
+
 /**
  * Launch a dedicated Chrome instance with the extension pre-loaded.
+ * Reuses an already-running Chrome on port 9222 if available.
  */
 async function startDedicatedBrowser() {
     try {
+        if (await isCdpReady(9222)) {
+            console.log("Dedicated Browser already running on port 9222 — reusing existing window.");
+            return;
+        }
         console.log("\nLaunching dedicated Job Browser with pre-installed extension...");
         const userDataDir = path.join(os.homedir(), '.ai-job-profile');
         const extensionPath = path.resolve(__dirname, '../../chrome-extension'); 

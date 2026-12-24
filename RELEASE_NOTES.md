@@ -1,5 +1,12 @@
 # Release Notes
 
+## v1.3.38
+**Release Date:** December 25, 2026
+
+### Features & Improvements
+- **Tilda Upwidget & Custom Dynamic Upload Widget Support (`agent-server/src/file-handlers.js`, `agent-server/tests/unit/file-handlers.test.js`):** Expanded `tryFileChooserResumeUpload()` to recognize Tilda Upwidget buttons (`.t-upwidget-container__button`, `[class*="upwidget"]`) and `[class*="dropzone"] [role="button"]` triggers that dynamically create `<input type="file">` on click, added `data-tilda-name` / `data-field-name` / `data-label` resume context detection, and updated `isResumeInputAttached()` to detect Tilda hidden upload values so files aren't uploaded twice.
+- **Reuse Running Dedicated Chrome Window (`agent-server/src/browser.js`):** Updated `startDedicatedBrowser()` to check `http://127.0.0.1:9222/json/version` before launching Chrome, reusing an existing port-9222 browser window (e.g. launched by `job-filter`'s `start_app.command`) instead of opening a second browser window.
+
 ## v1.3.37
 **Release Date:** December 25, 2026
 

@@ -293,14 +293,15 @@ async function isSafeUploadTrigger(locator) {
 }
 
 /**
- * Fallback for JS dropzones (e.g. Form.io / SourceFlow) that have no <input type="file">
- * in the DOM and instead create a detached <input type="file"> when clicking "browse".
+ * Fallback for JS dropzones and dynamic upload widgets (e.g. Form.io / SourceFlow,
+ * Tilda Upwidget) that have no <input type="file"> in the DOM until a trigger button
+ * is clicked, opening a native filechooser.
  */
 async function tryFileChooserResumeUpload(page, tempPdfPath) {
     const resumeRe = /(resume|cv|резюме)/i;
     for (const frame of page.frames()) {
         const candidates = frame.locator(
-            'a.browse, .fileSelector a, .fileSelector button, [class*="dropzone"] button, [class*="dropzone"] a'
+            'a.browse, .fileSelector a, .fileSelector button, [class*="dropzone"] button, [class*="dropzone"] a, [class*="dropzone"] [role="button"], .t-upwidget-container__button, [class*="upwidget"] button, [class*="upwidget"] [class*="button"]'
         );
         const count = await candidates.count().catch(() => 0);
         for (let i = 0; i < count; i++) {
@@ -314,8 +315,11 @@ async function tryFileChooserResumeUpload(page, tempPdfPath) {
                 for (let d = 0; d < 6 && node && node.tagName !== 'BODY'; d++) {
                     const cls = (node.className && typeof node.className === 'string') ? node.className : '';
                     const aria = node.getAttribute ? (node.getAttribute('aria-label') || '') : '';
+                    const dataName = node.getAttribute
+                        ? (node.getAttribute('data-tilda-name') || node.getAttribute('data-field-name') || node.getAttribute('data-label') || '')
+                        : '';
                     const txt = (node.innerText || '').trim();
-                    if (re.test(cls) || re.test(aria) || (txt.length < 300 && re.test(txt))) {
+                    if (re.test(cls) || re.test(aria) || re.test(dataName) || (txt.length < 300 && re.test(txt))) {
                         return true;
                     }
                     if (node.tagName === 'FORM') break;
@@ -332,7 +336,7 @@ async function tryFileChooserResumeUpload(page, tempPdfPath) {
                 const fileChooser = await chooserPromise;
                 await fileChooser.setFiles(tempPdfPath);
                 await page.waitForTimeout(2000);
-                logToFile('✅ PDF resume uploaded via filechooser (JS dropzone)');
+                logToFile('✅ PDF resume uploaded via filechooser (JS dropzone / upload widget)');
                 return true;
             } catch (_) {
                 // Click did not open a filechooser; try next candidate
@@ -396,6 +400,12 @@ async function isResumeInputAttached(page, tempPdfPath) {
     const fileName = tempPdfPath ? path.basename(tempPdfPath).toLowerCase() : '';
     return await resumeInput.locator.evaluate((el, expectedName) => {
         if (el.files && el.files.length > 0) return true;
+        const upwidget = el.closest && el.closest('.t-upwidget-container, .t-upwidget');
+        if (upwidget) {
+            const hiddenVal = Array.from(upwidget.querySelectorAll('input[type="hidden"]'))
+                .some((h) => (h.value || '').trim().length > 0);
+            if (hiddenVal) return true;
+        }
         if (expectedName) {
             const scope = el.closest('form') || el.parentElement || document.body;
             const text = (scope && (scope.innerText || scope.textContent) || '').toLowerCase();

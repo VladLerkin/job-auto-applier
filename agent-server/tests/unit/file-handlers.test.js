@@ -227,4 +227,63 @@ describe('File handlers (Shadow DOM)', () => {
             if (fs.existsSync(tmpPdf)) fs.unlinkSync(tmpPdf);
         }
     });
+
+    it('uploads resume via Tilda Upwidget dynamic filechooser button (.t-upwidget-container__button)', async () => {
+        const tildaPage = await browser.newPage();
+        const tmpPdf = path.join(os.tmpdir(), `test_tilda_${Date.now()}.pdf`);
+        fs.writeFileSync(tmpPdf, '%PDF-1.4\n%%EOF\n');
+        try {
+            await tildaPage.setContent(`
+                <!DOCTYPE html>
+                <html>
+                <body>
+                    <form id="form3263698203" class="t-form">
+                        <div class="t-input-group t-input-group_uw" data-field-type="uw" data-field-name="Upload your resume">
+                            <div class="t-input-title">Upload your resume</div>
+                            <div class="t-input-block">
+                                <div class="t-upwidget">
+                                    <div class="t-upwidget-container"
+                                         data-tilda-name="Upload your resume"
+                                         id="upwidget-1"
+                                         data-tilda-upwidget-multiple="true">
+                                        <div class="t-upwidget-container__button t-text" style="display:inline-block; width:100px; height:36px;">Add files</div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div id="tilda-uploaded-name"></div>
+                    </form>
+                    <script>
+                        const container = document.getElementById('upwidget-1');
+                        container.querySelector('.t-upwidget-container__button').addEventListener('click', () => {
+                            let input = container.querySelector('input[type="file"]');
+                            if (!input) {
+                                input = document.createElement('input');
+                                input.type = 'file';
+                                input.multiple = true;
+                                input.style.display = 'none';
+                                input.addEventListener('change', () => {
+                                    if (input.files && input.files[0]) {
+                                        document.getElementById('tilda-uploaded-name').textContent = input.files[0].name;
+                                    }
+                                });
+                                container.appendChild(input);
+                            }
+                            input.click();
+                        });
+                    </script>
+                </body>
+                </html>
+            `);
+
+            const uploaded = await handleResumeUpload(tildaPage, tmpPdf);
+            assert.equal(uploaded, true, 'Should upload resume via Tilda Upwidget filechooser');
+            const uploadedName = await tildaPage.locator('#tilda-uploaded-name').textContent();
+            assert.equal(uploadedName, path.basename(tmpPdf), 'Should pass PDF file to dynamically created Tilda input');
+            assert.equal(await isResumeInputAttached(tildaPage, tmpPdf), true, 'Should report Tilda resume input as attached');
+        } finally {
+            await tildaPage.close();
+            if (fs.existsSync(tmpPdf)) fs.unlinkSync(tmpPdf);
+        }
+    });
 });
