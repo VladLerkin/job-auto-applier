@@ -1,5 +1,14 @@
 # Release Notes
 
+## v1.3.36
+**Release Date:** December 24, 2026
+
+### Features & Improvements
+- **Automated `/apply` API & Health Check (`agent-server/src/server.js`, `agent-server/src/auto-apply.js`):** Added `GET /health` and `POST /apply` endpoints so external tools like `job-filter` can open job URLs directly in the dedicated Chrome browser, run multi-pass form filling with `agy` by default, and receive structured application statuses (`submitted`, `needs_review`, `email_draft`, `closed`, `location_restricted`).
+- **Pre-Form Navigation & Multi-Tab Handoff (`agent-server/src/auto-apply.js`, `agent-server/src/file-handlers.js`):** Added `navigateToApplicationForm()` to automatically click through intermediate landing buttons (e.g., Hirify `Show contacts`, Zoho Recruit `I'm interested`, FreeHire `Apply on ...`, LinkedIn `Apply`), switch to newly opened ATS tabs, and retry PDF resume upload after same-tab or new-tab navigation to the application form.
+- **Closed/Archived Vacancy & Location Restriction Detection (`agent-server/src/auto-apply.js`, `agent-server/src/form-filler.js`, `agent-server/src/dom-extractor.js`):** Added `detectClosedJobPosting()` (handling Hirify `This vacancy was archived...` and standard ATS closed banners), `locationBlocked` detection when required Country/Location/Work Permit dropdowns lack the candidate's country or permit, automatic tab closure on `closed` / `location_restricted` outcomes, and optional `autoSubmit` with validation and CAPTCHA safety guards (ignoring invisible reCAPTCHA badges).
+- **Unit Test Coverage:** Added `agent-server/tests/unit/auto-apply.test.js` covering required-field inspection, CAPTCHA detection, auto-submit confirmation, `Show contacts` → `Apply now` navigation, and closed/archived vacancy detection.
+
 ## v1.3.35
 **Release Date:** December 21, 2026
 

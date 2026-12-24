@@ -10,6 +10,7 @@ const { connectToBrowser, startDedicatedBrowser } = require('./browser');
 const { handleAutofillFromResume, handleResumeUpload, handleCoverLetter } = require('./file-handlers');
 const { fillForm } = require('./form-filler');
 const { detectEmailApplication, generateEmailDraft, openGmailDraft } = require('./email-handler');
+const { runAutoApply } = require('./auto-apply');
 
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
@@ -52,6 +53,10 @@ let isFilling = false;
 const MAX_STEPS = parseInt(process.env.MAX_STEPS) || 10;
 let currentStep = 0;
 let totalSteps = MAX_STEPS;
+
+app.get('/health', (req, res) => {
+    res.json({ ok: true, isFilling, currentStep, totalSteps });
+});
 
 app.get('/fill-status', (req, res) => {
     res.json({ isFilling, currentStep, totalSteps });
@@ -242,6 +247,128 @@ app.post('/fill', async (req, res) => {
         // We DO NOT delete tempPdfPath or coverLetterTempPdf here.
         // The user's browser needs to access these files from disk when they manually click "Submit".
         // Deleting them prematurely causes the browser upload to fail with ERR_FILE_NOT_FOUND.
+        isFilling = false;
+    }
+});
+
+// ── Automated /apply endpoint (opens URL in Chrome + multi-pass fill + optional submit) ──
+app.post('/apply', async (req, res) => {
+    if (isFilling) {
+        return res.status(409).json({ error: 'Agent is already filling another form.' });
+    }
+
+    const {
+        url,
+        cvText,
+        profileText,
+        cvPdfBase64,
+        cvPdfName,
+        apiKey,
+        modelName,
+        agyModel,
+        autoSubmit = false,
+        maxPasses = 2,
+        jobId = null,
+        jobTitle = null,
+        company = null
+    } = req.body || {};
+
+    let { provider, localModelPath } = req.body || {};
+    provider = provider || (apiKey ? 'gemini' : 'agy');
+
+    if (!url || !/^https?:\/\//i.test(url)) {
+        return res.status(400).json({ error: 'Missing or invalid url' });
+    }
+    if (!cvText) {
+        return res.status(400).json({ error: 'Missing cvText' });
+    }
+    if (provider === 'gemini' && !apiKey) {
+        return res.status(400).json({ error: 'Missing apiKey for gemini provider' });
+    }
+    if (provider === 'local' && !localModelPath) {
+        return res.status(400).json({ error: 'Missing localModelPath for local provider' });
+    }
+    if (provider === 'local' && localModelPath && !path.isAbsolute(localModelPath)) {
+        localModelPath = path.resolve(__dirname, '..', 'models', path.basename(localModelPath));
+    }
+
+    isCancelled = false;
+    isFilling = true;
+    currentStep = 0;
+    resetInactivityTimer();
+
+    let browser;
+    try {
+        const tempPdfPath = saveTempPdf(cvPdfBase64, cvPdfName);
+
+        try {
+            browser = await connectToBrowser();
+        } catch (e) {
+            return res.status(500).json({
+                error: 'Could not connect to Chrome on port 9222. Start job-auto-applier browser first.'
+            });
+        }
+
+        const contexts = browser.contexts();
+        const context = contexts[0];
+        if (!context) {
+            return res.status(500).json({ error: 'No active Chrome browser context found.' });
+        }
+
+        logToFile(`🌐 /apply opening ${url}${company ? ` (${company} - ${jobTitle || ''})` : ''}`);
+        const page = await context.newPage();
+        await page.bringToFront().catch(() => {});
+        try {
+            await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        } catch (navErr) {
+            logToFile(`⚠️ Navigation warning for ${url}: ${navErr.message}`);
+        }
+        await page.waitForTimeout(2500);
+
+        const applyResult = await runAutoApply(page, {
+            cvText,
+            apiKey,
+            modelName,
+            profileText,
+            provider,
+            localModelPath,
+            agyModel,
+            tempPdfPath,
+            maxSteps: MAX_STEPS,
+            maxPasses,
+            autoSubmit: Boolean(autoSubmit),
+            isCancelledFn: () => isCancelled,
+            onProgress: (step, total) => {
+                currentStep = step;
+                totalSteps = total;
+            }
+        });
+
+        // Auto-close the opened tab when the vacancy is closed/archived or location-restricted
+        if (applyResult && (applyResult.status === 'closed' || applyResult.status === 'location_restricted')) {
+            try {
+                if (!page.isClosed()) {
+                    await page.close();
+                    logToFile(`🗂️ Closed tab automatically (status: ${applyResult.status})`);
+                }
+            } catch (closeErr) {
+                logToFile(`⚠️ Failed to auto-close tab: ${closeErr.message}`);
+            }
+        }
+
+        res.json({
+            ...applyResult,
+            jobId
+        });
+    } catch (error) {
+        logToFile(`❌ /apply Error: ${error.stack || error.message}`);
+        if (!res.headersSent) {
+            res.status(500).json({ success: false, status: 'error', error: error.message });
+        }
+    } finally {
+        if (browser) {
+            try { await browser.close(); } catch (e) { logToFile(`⚠️ Failed to disconnect CDP browser: ${e.message}`); }
+        }
         isFilling = false;
     }
 });

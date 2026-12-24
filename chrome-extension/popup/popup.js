@@ -367,7 +367,9 @@ City: [city]
 
 == EXPERIENCE ==
 --- [Job Title] at [Company Name] | [Start Date] – [End Date or Present] ---
+[Optional: brief company description and work format/location if present]
 [Key responsibilities and achievements as bullet points starting with •]
+Tech Stack: [exact comma-separated list of technologies/tools listed for this role — preserve verbatim if present in the CV; omit this line only if the role has no tech stack listed]
 
 (repeat for each role, most recent first)
 
@@ -391,6 +393,7 @@ City: [city]
 
 Rules:
 - Keep all factual information exactly as provided — do NOT invent or omit anything
+- Preserve per-role "Tech Stack" / "Technologies" lines inside each role under == EXPERIENCE == exactly as listed — do NOT remove them or merge them away into == SKILLS ==
 - Fix obvious OCR/encoding errors (e.g. garbled characters)
 - Remove page headers/footers/noise that are not part of the CV content
 - Output ONLY the structured CV text — no preamble, no commentary

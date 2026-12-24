@@ -564,54 +564,250 @@ async function executeAction(page, action) {
             await page.waitForTimeout(200);
         } else {
             // 1. Click on the element to focus/open it
+            const elemMeta = await targetLocator.evaluate(el => {
+                const cls = typeof el.className === 'string' ? el.className : '';
+                const isSapSelect = Boolean(el.classList && el.classList.contains('sapMSlt'));
+                const isReadOnlyInput = Boolean(
+                    el.readOnly ||
+                    el.getAttribute('aria-readonly') === 'true' ||
+                    el.getAttribute('inputmode') === 'none' ||
+                    cls.includes('dummyInput')
+                );
+                const hasReactSelectControl = Boolean(
+                    el.closest('[class*="-control"], .select__control, .dropdown__control')
+                );
+                return { isSapSelect, isReadOnlyInput, hasReactSelectControl };
+            }).catch(() => ({ isSapSelect: false, isReadOnlyInput: false, hasReactSelectControl: false }));
+
+            const reactControlLocator = targetLocator.locator(
+                'xpath=ancestor::*[contains(@class, "-control") or contains(@class, "select__control") or contains(@class, "dropdown__control")][1]'
+            );
+
             // For SAPUI5 sap.m.Select wrappers (.sapMSlt), click the inner arrow/label span directly
             // because child spans cover the wrapper and can cause Playwright hit-target issues.
-            const isSapSelect = await targetLocator.evaluate(el => el.classList && el.classList.contains('sapMSlt')).catch(() => false);
-            if (isSapSelect) {
+            if (elemMeta.isSapSelect) {
                 const trigger = targetLocator.locator('.sapMSltArrow, .sapMSltLabel, [id$="-arrow"], [id$="-label"]').first();
                 if (await trigger.count().catch(() => 0) > 0) {
                     await trigger.click({ timeout: 2000 }).catch(() => targetLocator.click({ force: true, timeout: 2000 }));
                 } else {
                     await targetLocator.click({ force: true, timeout: 2000 });
                 }
+            } else if (elemMeta.isReadOnlyInput && elemMeta.hasReactSelectControl) {
+                // Non-searchable react-select uses an off-screen 1px dummyInput (css-*-dummyInput)
+                // that fails Playwright viewport checks; click its visible -control wrapper instead.
+                await reactControlLocator.click({ timeout: 2000 }).catch(() => targetLocator.click({ force: true, timeout: 2000 }));
             } else {
-                await targetLocator.click({ timeout: 2000 });
-            }
-            await page.waitForTimeout(100);
-            
-            // 2. Clear existing value and type search text (only if it's an input)
-            const isInput = tagName === 'INPUT' || tagName === 'TEXTAREA';
-            const inputType = isInput ? await targetLocator.evaluate(el => el.type || '').catch(() => '') : '';
-            if (isInput && inputType !== 'button' && inputType !== 'submit' && action.search) {
                 try {
-                    await targetLocator.fill('', { timeout: 1000 });
-                    await targetLocator.pressSequentially(action.search, { delay: 1, timeout: 5000 });
-                } catch(e) {
-                    // Ignore typing errors on custom comboboxes
+                    await targetLocator.click({ timeout: 2000 });
+                } catch (e) {
+                    if (elemMeta.hasReactSelectControl) {
+                        await reactControlLocator.click({ timeout: 2000 }).catch(() => targetLocator.click({ force: true, timeout: 2000 }));
+                    } else {
+                        await targetLocator.click({ force: true, timeout: 2000 });
+                    }
                 }
             }
-            
-            // 3. Wait for dropdown options to appear
-            await page.waitForTimeout(500);
-            
-            // 4. Try to click the matching option using multiple strategies
+            await page.waitForTimeout(100);
+
+            // 2. Clear existing value and type search text (only if it's a writable input)
+            const isInput = tagName === 'INPUT' || tagName === 'TEXTAREA';
+            const inputType = isInput ? await targetLocator.evaluate(el => el.type || '').catch(() => '') : '';
+            const canTypeSearch = isInput && inputType !== 'button' && inputType !== 'submit' && !elemMeta.isReadOnlyInput;
+
+            const typeSearchText = async (query) => {
+                if (!canTypeSearch || !query) return;
+                try {
+                    await targetLocator.fill('', { timeout: 1000 });
+                    await targetLocator.pressSequentially(query, { delay: 15, timeout: 5000 });
+                } catch (e) {
+                    // Ignore typing errors on custom comboboxes
+                }
+            };
+
+            if (canTypeSearch && action.search) {
+                await typeSearchText(action.search);
+            }
+
+            // 3. Find and click the best matching option, polling for async dropdowns (e.g. City / Skill APIs)
             let optionClicked = false;
             let selectText = action.select || action.value;
             if (!selectText) throw new Error("No select or value provided for selectOption");
-            let matchText = selectText.toLowerCase();
+            let matchText = selectText.toLowerCase().trim();
             let altMatchText = selectText.includes(',') ? selectText.split(',')[0].trim().toLowerCase() : null;
-            
-            // Strategy 1: Click by role="option"
-            try {
-                const options = targetFrame.getByRole('option', { name: selectText });
-                const count = await options.count();
-                if (count > 0) {
-                    await options.first().click({ timeout: 2000 });
-                    optionClicked = true;
+
+            const OPTION_SELECTOR = 'spl-select-option, spl-autocomplete-option, [role="option"], [role="listbox"] li, .sapMSelectListItem, [class*="-option"], [class*="__option"], [class*="dropdown"] li, [class*="dropdown"] a, [class*="menu"] li';
+
+            const tryClickSemanticOption = async () => {
+                const foundTarget = await targetFrame.evaluate(({ arfId, optSelector, mText, aText }) => {
+                    const clearAttr = (root) => {
+                        root.querySelectorAll('[data-arf-opt-target]').forEach(n => n.removeAttribute('data-arf-opt-target'));
+                        for (const el of root.querySelectorAll('*')) {
+                            if (el.shadowRoot) clearAttr(el.shadowRoot);
+                        }
+                    };
+                    clearAttr(document);
+
+                    const findInShadows = (root, predicate) => {
+                        const found = predicate(root);
+                        if (found) return found;
+                        for (const el of root.querySelectorAll('*')) {
+                            if (el.shadowRoot) {
+                                const res = findInShadows(el.shadowRoot, predicate);
+                                if (res) return res;
+                            }
+                        }
+                        return null;
+                    };
+
+                    const collectInShadows = (root, selector, out) => {
+                        try {
+                            root.querySelectorAll(selector).forEach(n => out.push(n));
+                        } catch (e) {}
+                        for (const el of root.querySelectorAll('*')) {
+                            if (el.shadowRoot) collectInShadows(el.shadowRoot, selector, out);
+                        }
+                    };
+
+                    const isVisible = (node) => {
+                        if (!node || !node.getBoundingClientRect) return false;
+                        const r = node.getBoundingClientRect();
+                        if (r.width <= 0 || r.height <= 0) return false;
+                        try {
+                            const st = window.getComputedStyle(node);
+                            if (st.display === 'none' || st.visibility === 'hidden') return false;
+                        } catch (e) {}
+                        return true;
+                    };
+
+                    const targetEl = findInShadows(document, r => r.querySelector(`[data-arf-id="${arfId}"]`));
+                    const ownControl = targetEl ? targetEl.closest('[class*="-control"], .select__control, .dropdown__control') : null;
+
+                    // Scope to the combobox's own aria-controls listbox if present and visible
+                    let searchRoot = document;
+                    const ariaControls = targetEl ? (targetEl.getAttribute('aria-controls') || '').trim() : '';
+                    if (ariaControls) {
+                        const firstId = ariaControls.split(/\s+/)[0];
+                        if (firstId) {
+                            const safeId = firstId.replace(/"/g, '\\"');
+                            const controlled = findInShadows(document, r => r.querySelector(`[id="${safeId}"]`));
+                            if (controlled && isVisible(controlled)) {
+                                searchRoot = controlled;
+                            }
+                        }
+                    }
+
+                    const candidates = [];
+                    collectInShadows(searchRoot, optSelector, candidates);
+                    // Fallback to whole document if controlled listbox had no matching options (e.g. portal)
+                    if (candidates.length === 0 && searchRoot !== document) {
+                        collectInShadows(document, optSelector, candidates);
+                    }
+
+                    let bestEl = null;
+                    let bestScore = Infinity;
+
+                    for (const el of candidates) {
+                        if (ownControl && ownControl.contains(el)) continue;
+                        if (!isVisible(el)) continue;
+
+                        let rawText = (el.innerText || '').trim();
+                        if (!rawText) rawText = (el.textContent || '').trim();
+                        const optionText = rawText.replace(/\s+/g, ' ').toLowerCase().trim();
+                        if (!optionText) continue;
+
+                        let score = Infinity;
+                        if (optionText === mText) score = 0;
+                        else if (aText && optionText === aText) score = 1;
+                        else if (optionText.startsWith(mText)) score = 2;
+                        else if (aText && optionText.startsWith(aText)) score = 3;
+                        else if (optionText.includes(mText)) score = 4;
+                        else if (aText && optionText.includes(aText)) score = 5;
+
+                        if (score < bestScore) {
+                            bestScore = score;
+                            bestEl = el;
+                            if (score === 0) break;
+                        }
+                    }
+
+                    if (!bestEl) return false;
+
+                    // For Web Components like SmartRecruiters <spl-select-option>, the host element has no own hit point
+                    // while its inner Shadow DOM <div role="option"> accepts clicks and commits the selection.
+                    let clickEl = bestEl;
+                    if (bestEl.getAttribute('role') !== 'option') {
+                        const innerOpt = findInShadows(bestEl, r => {
+                            const opt = r.querySelector('[role="option"]');
+                            return opt && isVisible(opt) ? opt : null;
+                        });
+                        if (innerOpt) clickEl = innerOpt;
+                    }
+
+                    clickEl.setAttribute('data-arf-opt-target', '1');
+                    return true;
+                }, { arfId: action.id, optSelector: OPTION_SELECTOR, mText: matchText, aText: altMatchText }).catch(() => false);
+
+                if (!foundTarget) return false;
+
+                const clickTarget = targetFrame.locator('[data-arf-opt-target="1"]').first();
+                try {
+                    await clickTarget.click({ timeout: 2000 });
+                } catch (e) {
+                    await clickTarget.click({ force: true, timeout: 1000 });
+                } finally {
+                    await targetFrame.evaluate(() => {
+                        const clear = (root) => {
+                            root.querySelectorAll('[data-arf-opt-target]').forEach(n => n.removeAttribute('data-arf-opt-target'));
+                            for (const el of root.querySelectorAll('*')) {
+                                if (el.shadowRoot) clear(el.shadowRoot);
+                            }
+                        };
+                        clear(document);
+                    }).catch(() => {});
                 }
-            } catch(e) { /* try next strategy */ }
-            
-            // Strategy 2: Use getByText to find visible elements matching the text
+                return true;
+            };
+
+            const pollSemanticOptions = async (maxWaitMs) => {
+                const deadline = Date.now() + maxWaitMs;
+                while (Date.now() <= deadline) {
+                    if (await tryClickSemanticOption()) return true;
+                    if (Date.now() >= deadline) break;
+                    await page.waitForTimeout(200);
+                }
+                return false;
+            };
+
+            // Initial short pause so menus/debounced requests can start, then poll until options appear
+            await page.waitForTimeout(150);
+            const hasCommaInSearch = Boolean(action.search && action.search.includes(','));
+            const initialPollMs = canTypeSearch && action.search ? (hasCommaInSearch ? 1800 : 3000) : 1200;
+            optionClicked = await pollSemanticOptions(initialPollMs);
+
+            // If search was "City, Country" and returned no options (e.g. EPAM City API only accepts "City"),
+            // retry searching with just the part before the comma.
+            if (!optionClicked && canTypeSearch && hasCommaInSearch) {
+                const shortSearch = action.search.split(',')[0].trim();
+                if (shortSearch && shortSearch !== action.search.trim()) {
+                    await typeSearchText(shortSearch);
+                    await page.waitForTimeout(150);
+                    optionClicked = await pollSemanticOptions(2500);
+                }
+            }
+
+            // If searchable input had no action.search provided and no options appeared on click (e.g. AsyncSelect),
+            // type the short select text and poll for options.
+            if (!optionClicked && canTypeSearch && !action.search) {
+                const fallbackQuery = selectText.includes(',') ? selectText.split(',')[0].trim() : selectText.trim();
+                if (fallbackQuery) {
+                    await typeSearchText(fallbackQuery);
+                    await page.waitForTimeout(150);
+                    optionClicked = await pollSemanticOptions(2500);
+                }
+            }
+
+            // Fallback Strategy A: getByText for custom dropdowns without semantic option roles/classes
+            // (excludes elements inside the combobox's own -control container to avoid clicking selected values/placeholders)
             if (!optionClicked) {
                 try {
                     const textMatch = targetFrame.getByText(altMatchText || matchText);
@@ -619,9 +815,14 @@ async function executeAction(page, action) {
                     for (let i = 0; i < count; i++) {
                         const el = textMatch.nth(i);
                         if (await el.isVisible()) {
-                            const tagName = await el.evaluate(e => e.tagName).catch(()=>'');
-                            if (!['INPUT', 'TEXTAREA', 'FORM', 'BODY', 'HTML'].includes(tagName)) {
-                                const text = (await el.innerText()).toLowerCase().trim();
+                            const meta = await el.evaluate((node, arfId) => {
+                                const tag = node.tagName;
+                                const ownControl = document.querySelector(`[data-arf-id="${arfId}"]`)?.closest('[class*="-control"], .select__control, .dropdown__control');
+                                const insideOwnControl = Boolean(ownControl && ownControl.contains(node));
+                                return { tag, insideOwnControl };
+                            }, action.id).catch(() => ({ tag: '', insideOwnControl: false }));
+                            if (!meta.insideOwnControl && !['INPUT', 'TEXTAREA', 'FORM', 'BODY', 'HTML'].includes(meta.tag)) {
+                                const text = (await el.innerText({ timeout: 1000 }).catch(() => '')).toLowerCase().trim();
                                 if (text === matchText || text === altMatchText || text.startsWith(matchText) || (altMatchText && text.startsWith(altMatchText))) {
                                     await el.click({ force: true, timeout: 1000 });
                                     optionClicked = true;
@@ -630,40 +831,17 @@ async function executeAction(page, action) {
                             }
                         }
                     }
-                } catch(e) { /* try next strategy */ }
+                } catch (e) { /* try next strategy */ }
             }
-            
-            // Strategy 3: Click by common list item selectors (including SAPUI5 .sapMSelectListItem)
+
+            // Fallback Strategy B: Shadow DOM evaluate for the specific frame
             if (!optionClicked) {
-                try {
-                    const listItems = targetFrame.locator('[role="listbox"] li, [role="listbox"] [role="option"], .sapMSelectListItem, [class*="dropdown"] li, [class*="dropdown"] a, [class*="menu"] li');
-                    const count = await listItems.count();
-                    let partialMatchIndex = -1;
-                    for (let i = 0; i < count; i++) {
-                        const text = await listItems.nth(i).innerText();
-                        const optionText = text.toLowerCase().trim();
-                        if (optionText === matchText || optionText === altMatchText || optionText.startsWith(matchText) || (altMatchText && optionText.startsWith(altMatchText))) {
-                            await listItems.nth(i).click({ force: true, timeout: 1000 });
-                            optionClicked = true;
-                            break;
-                        }
-                        if (partialMatchIndex === -1 && (optionText.includes(matchText) || (altMatchText && optionText.includes(altMatchText)))) {
-                            partialMatchIndex = i;
-                        }
-                    }
-                    if (!optionClicked && partialMatchIndex !== -1) {
-                        await listItems.nth(partialMatchIndex).click({ force: true, timeout: 1000 });
-                        optionClicked = true;
-                    }
-                } catch(e) { /* try next strategy */ }
-            }
-            
-            // Strategy 4: Fallback to Shadow DOM evaluate for the specific frame
-            if (!optionClicked) {
-                optionClicked = await targetFrame.evaluate(({selectText, altText}) => {
+                optionClicked = await targetFrame.evaluate(({ selectText, altText, arfId }) => {
+                    const ownControl = document.querySelector(`[data-arf-id="${arfId}"]`)?.closest('[class*="-control"], .select__control, .dropdown__control');
                     function findOption(root, text, alt) {
                         const allNodes = root.querySelectorAll('*');
                         for (const node of allNodes) {
+                            if (ownControl && ownControl.contains(node)) continue;
                             const tagName = node.tagName;
                             if (!['INPUT', 'TEXTAREA', 'FORM', 'BODY', 'HTML'].includes(tagName)) {
                                 const nodeText = (node.innerText || node.textContent || '').toLowerCase().trim();
@@ -682,9 +860,9 @@ async function executeAction(page, action) {
                         return false;
                     }
                     return findOption(document, selectText, altText);
-                }, { selectText: matchText, altText: altMatchText }).catch(() => false);
+                }, { selectText: matchText, altText: altMatchText, arfId: action.id }).catch(() => false);
             }
-            
+
             if (!optionClicked) {
                 throw new Error(`selectOption: Could not find and click option "${selectText}" after typing "${action.search || ''}"`);
             }
@@ -760,8 +938,10 @@ Rules:
    - For each entry: fill Title (selectOption), Company, Description, From date, To date → click Save.
    - Skip entries already completed (check Progress above).
 
-9. EDUCATION - Fill education entries:
-   - Click "+ Add" for education, fill School, Degree, Field, From date, To date → click Save.
+9. EDUCATION - Fill and fix education entries:
+   - If resume-parsed education cards already exist with an "Edit education ..." button whose label is missing the institution/school (e.g., ends with a trailing comma like "Edit education AWS Training for Developers ,"), DO NOT skip them and DO NOT return done!
+   - Click those "Edit education ..." buttons (you may click multiple in one step) to expand them, then fill their required Institution* field using "selectOption" (using the provider/school from the CV, e.g. "LinkedIn Learning", "Coursera", "Microsoft", "Nintex", "EF SET", etc.) BEFORE clicking their "Save" buttons so the list does not re-render mid-step.
+   - Otherwise, if education entries are missing altogether, click "+ Add" for education, fill School/Institution (selectOption if combobox), Degree, Field/Major, From date, To date → click Save.
 
 10. Cover Letter: DO NOT fill — it is handled separately.
 
@@ -772,7 +952,11 @@ Rules:
 12. LENGTH LIMITS: 
     - If a field has a "maxLength" attribute, your response MUST NOT exceed this length in characters. Be concise.
 
-13. WHEN DONE: When all fillable fields are complete and you have nothing more to do,
+13. LOCATION / COUNTRY / WORK PERMIT RESTRICTION:
+    - If a REQUIRED Country, Location, Citizenship, or Work Permit dropdown/field only offers options that do NOT include the candidate's actual country/citizenship/work permit (e.g. candidate is in Georgia and Georgia is missing from a required Country dropdown, or a required "Swiss Work Permit" / "US Work Authorization" field has no valid option matching the candidate), DO NOT fabricate an answer!
+    - Instead, immediately return: { "done": true, "locationBlocked": true, "locationReason": "<short reason, e.g. Georgia not in required Country options / requires Swiss Work Permit>", "actions": [] }.
+
+14. WHEN DONE: When all fillable fields are complete and you have nothing more to do,
     return { "done": true, "actions": [] } — this will STOP the agent and notify the user to review.
     DO NOT try to submit the form!
 
@@ -868,8 +1052,21 @@ async function fillForm(page, { cvText, apiKey, modelName, profileText, isCancel
 
             let result = {
                 actions: (llmResult && llmResult.actions) ? llmResult.actions : [],
-                done: Boolean(llmResult && llmResult.done)
+                done: Boolean(llmResult && llmResult.done),
+                locationBlocked: Boolean(llmResult && llmResult.locationBlocked),
+                locationReason: (llmResult && llmResult.locationReason) ? String(llmResult.locationReason) : ''
             };
+
+            if (result.locationBlocked) {
+                logToFile(`🌍 Agent detected location/work-permit restriction: ${result.locationReason}`);
+                return {
+                    success: true,
+                    locationBlocked: true,
+                    locationReason: result.locationReason,
+                    allActions,
+                    message: `🌍 Location/work-permit restriction: ${result.locationReason}`
+                };
+            }
             
             console.log("Actions:", result.actions);
             

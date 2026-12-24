@@ -264,11 +264,14 @@ async function handleResumeUpload(page, tempPdfPath) {
             await resumeInput.locator.setInputFiles(tempPdfPath);
             await page.waitForTimeout(2000);
             logToFile('✅ PDF resume uploaded to labelled resume input');
+            return true;
         } else {
             logToFile('⚠️ No labelled resume/CV input found on this page. Skipping auto-upload.');
+            return false;
         }
     } catch (e) {
         logToFile(`⚠️ PDF resume upload failed: ${e.message}`);
+        return false;
     }
 }
 

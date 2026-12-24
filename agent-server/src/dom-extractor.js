@@ -161,14 +161,45 @@ const extractDOM = (frameId) => {
         if (!role && isContentEditable) role = 'textbox';
         const ariaExpanded = el.getAttribute('aria-expanded') || '';
 
-        // React-select support (Greenhouse and others)
+        // React-select support (Greenhouse, EPAM, and generic Emotion react-select v3-v5)
         let reactSelectValue = '';
-        if (el.tagName === 'INPUT' && (el.classList.contains('select__input') || (el.parentElement && el.parentElement.className && typeof el.parentElement.className === 'string' && el.parentElement.className.includes('select__input-container')) || el.closest('.select__value-container'))) {
-            const container = el.closest('.select__value-container') || (el.parentElement && el.parentElement.parentElement);
+        let reactSelectPlaceholder = '';
+        const elClassName = typeof el.className === 'string' ? el.className : '';
+        const parentClassName = el.parentElement && typeof el.parentElement.className === 'string' ? el.parentElement.className : '';
+        const isReactSelectInput = el.tagName === 'INPUT' && (
+            (el.id && /^react-select-.*-input$/.test(el.id)) ||
+            el.classList.contains('select__input') ||
+            el.classList.contains('dropdown__input') ||
+            elClassName.includes('dummyInput') ||
+            parentClassName.includes('select__input-container') ||
+            parentClassName.includes('dropdown__input-container') ||
+            Boolean(el.closest('.select__value-container, .dropdown__value-container, [class*="-control"]'))
+        );
+        if (isReactSelectInput) {
+            const container = el.closest('.select__value-container, .dropdown__value-container, [class*="-ValueContainer"], [class*="-control"]') ||
+                (el.parentElement && el.parentElement.parentElement);
             if (container) {
                 const singleValueDiv = container.querySelector('[class*="-singleValue"], [class*="__single-value"]');
                 if (singleValueDiv) {
-                    reactSelectValue = singleValueDiv.innerText || singleValueDiv.textContent || '';
+                    reactSelectValue = (singleValueDiv.innerText || singleValueDiv.textContent || '').trim();
+                } else {
+                    const multiValueLabels = Array.from(container.querySelectorAll('[class*="-multiValue"] [class*="-multiValue__label"], [class*="__multi-value__label"], [class*="-multiValue"] > div:first-child, [class*="__multi-value"] > div:first-child'));
+                    const seenMulti = new Set();
+                    const multiTexts = [];
+                    for (const mv of multiValueLabels) {
+                        const t = (mv.innerText || mv.textContent || '').trim();
+                        if (t && !seenMulti.has(t)) {
+                            seenMulti.add(t);
+                            multiTexts.push(t);
+                        }
+                    }
+                    if (multiTexts.length > 0) {
+                        reactSelectValue = multiTexts.join(', ');
+                    }
+                }
+                const placeholderDiv = container.querySelector('[class*="-placeholder"], [class*="__placeholder"]');
+                if (placeholderDiv) {
+                    reactSelectPlaceholder = (placeholderDiv.innerText || placeholderDiv.textContent || '').trim();
                 }
             }
         }
@@ -414,17 +445,25 @@ const extractDOM = (frameId) => {
         let maxLength = el.getAttribute('maxlength');
         if (maxLength) maxLength = parseInt(maxLength, 10);
 
-        const placeholder = el.placeholder || el.getAttribute('data-placeholder') || el.getAttribute('aria-placeholder') || '';
+        const placeholder = el.placeholder || el.getAttribute('data-placeholder') || el.getAttribute('aria-placeholder') || reactSelectPlaceholder || '';
         let fieldValue = '';
         if (el.type === 'radio' || el.type === 'checkbox') {
             fieldValue = '';
         } else if (sapSelectValue) {
             fieldValue = sapSelectValue;
+        } else if (reactSelectValue) {
+            fieldValue = reactSelectValue;
         } else if (isContentEditable) {
             fieldValue = (el.innerText || el.textContent || '').trim();
         } else {
             fieldValue = el.value || '';
         }
+
+        const isRequired = Boolean(
+            el.required ||
+            el.getAttribute('aria-required') === 'true' ||
+            (isTextEntry && /\*/.test(labelText))
+        );
 
         fields.push({
             id: uniqueId,
@@ -439,6 +478,7 @@ const extractDOM = (frameId) => {
             context: contextText,
             role: role || '',
             ariaExpanded: ariaExpanded || '',
+            required: isRequired || undefined,
             maxLength: maxLength || undefined,
             options: optionsList.length > 0 ? optionsList : undefined
         });
